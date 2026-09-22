@@ -155,6 +155,57 @@ public static class PeerTls
 		};
 	}
 
+	// TLS for the pairing ceremony, which necessarily happens before there is any trust to check. The peer's
+	// certificate is recorded rather than judged, and the ceremony decides afterwards by asking two humans
+	// whether the code derived from it matches.
+	//
+	// Nothing reached this way may be treated as a peer. These options exist only for the seconds a user is
+	// adding a machine, and the connection is used for nothing but the ceremony.
+	public static SslServerAuthenticationOptions Introducing(X509Certificate2 own, Action<string> on_observed)
+	{
+		return new SslServerAuthenticationOptions
+		{
+			ServerCertificate = own,
+			EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls13 | System.Security.Authentication.SslProtocols.Tls12,
+			ClientCertificateRequired = true,
+			RemoteCertificateValidationCallback = Observer(on_observed),
+		};
+	}
+
+	public static SslClientAuthenticationOptions Introducing(X509Certificate2 own, string target_host, Action<string> on_observed)
+	{
+		return new SslClientAuthenticationOptions
+		{
+			TargetHost = target_host,
+			ClientCertificates = [own],
+			EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls13 | System.Security.Authentication.SslProtocols.Tls12,
+			RemoteCertificateValidationCallback = Observer(on_observed),
+		};
+	}
+
+	// Records the fingerprint of whatever the peer presented. A peer that presents nothing is still refused:
+	// without a certificate there is no key for the code to be derived from, so there would be nothing for the
+	// two humans to compare.
+	private static RemoteCertificateValidationCallback Observer(Action<string> on_observed)
+	{
+		return (_, certificate, _, _) =>
+		{
+			if (certificate is null)
+				return false;
+
+			try
+			{
+				using var presented = new X509Certificate2(certificate);
+				on_observed(PeerTrust.Fingerprint(presented));
+				return true;
+			}
+			catch (Exception)
+			{
+				return false;
+			}
+		};
+	}
+
 	// Chain errors are expected and ignored for self-signed peers; the pinned fingerprint decides. Any exception
 	// is converted to a refusal so a fault in the trust lookup can never be read as successful validation.
 	private static RemoteCertificateValidationCallback Validator(PeerTrust trust, Action<PairedPeer> on_verified)
