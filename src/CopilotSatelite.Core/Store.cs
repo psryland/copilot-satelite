@@ -180,6 +180,85 @@ public sealed class Store : IDisposable
 		}
 	}
 
+	// A message that was handed to the transport but never acknowledged has an unknown outcome: it may have been
+	// admitted by the peer, or lost. Resending is not safe and neither is discarding, so the ambiguity is recorded
+	// as itself and left for a person to resolve.
+	public int MarkUnacknowledgedAsUnknown(string binding_id, string reason)
+	{
+		lock (m_lock)
+		{
+			using var command = m_db.CreateCommand();
+			command.CommandText = """
+				update messages
+				set delivery = 'AdmissionUnknown', detail = $detail
+				where binding_id = $binding and direction = 'outbound'
+				  and transport = 'Accepted' and delivery in ('Pending', 'Claimed')
+				""";
+			command.Parameters.AddWithValue("$binding", binding_id);
+			command.Parameters.AddWithValue("$detail", reason);
+			return command.ExecuteNonQuery();
+		}
+	}
+
+	// Work whose outcome was never established. A caller shows these to a person rather than acting on them.
+	public IReadOnlyList<StoredMessage> Unresolved(string binding_id)
+	{
+		lock (m_lock)
+		{
+			using var command = m_db.CreateCommand();
+			command.CommandText = """
+				select message_id, binding_id, direction, sequence, frame, transport, delivery, detail,
+				       source_session_id, source_instance_id
+				from messages
+				where binding_id = $binding and delivery = 'AdmissionUnknown'
+				order by sequence, rowid
+				""";
+			command.Parameters.AddWithValue("$binding", binding_id);
+
+			using var reader = command.ExecuteReader();
+			var rows = new List<StoredMessage>();
+			while (reader.Read())
+				rows.Add(Materialize(reader));
+
+			return rows;
+		}
+	}
+
+	// Abandoning an ambiguous message records the decision without claiming to know what the peer did with it.
+	public void Abandon(string message_id, string reason)
+	{
+		lock (m_lock)
+		{
+			var row = Read(message_id, transaction: null)
+				?? throw new InvalidOperationException($"No message {message_id} to abandon.");
+
+			if (row.Delivery != EDeliveryState.AdmissionUnknown)
+				throw new InvalidOperationException("Only a message with an unknown outcome can be abandoned.");
+
+			Update(message_id, row.Transport, EDeliveryState.Failed, reason);
+		}
+	}
+
+	// When a person decides ambiguous work should be tried again, it is queued as a new message rather than the
+	// original being revived. The peer therefore sees a distinct message it can refuse if it already has the work.
+	public StoredMessage Resubmit(string message_id, Envelope replacement, string reason)
+	{
+		lock (m_lock)
+		{
+			var row = Read(message_id, transaction: null)
+				?? throw new InvalidOperationException($"No message {message_id} to resubmit.");
+
+			if (row.Delivery != EDeliveryState.AdmissionUnknown)
+				throw new InvalidOperationException("Only a message with an unknown outcome can be resubmitted.");
+
+			if (replacement.MessageId == message_id)
+				throw new InvalidOperationException("A resubmission must be a new message, not the ambiguous one.");
+
+			Update(message_id, row.Transport, EDeliveryState.Failed, reason);
+			return Enqueue(replacement, row.Direction);
+		}
+	}
+
 	// When a session generation is replaced, its unsent work loses authority. The reason is recorded distinctly
 	// from a transport failure so an operator is never invited to expect an automatic retry that cannot happen.
 	public int InvalidateGeneration(SessionRef replaced, string reason)
@@ -246,6 +325,7 @@ public sealed class Store : IDisposable
 				from messages
 				where binding_id = $binding and direction = $direction and sequence > $after
 				  and transport not in ('GenerationInvalidated', 'Revoked')
+				  and delivery != 'AdmissionUnknown'
 				order by sequence, rowid
 				""";
 			command.Parameters.AddWithValue("$binding", binding_id);
