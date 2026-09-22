@@ -131,6 +131,28 @@ test("native resolution invalidates an open proxy mirror without sending a decis
 	assert.equal(f.runtime.m_operations.filter(x => x.body.kind === "decision").length, 0);
 });
 
+test("a mirror that was never observed locally cannot be withdrawn, but a late answer is still discarded", async () =>
+{
+	const f = Fixture("proxy");
+	let finish_ui;
+	f.session.ui.elicitation = () => new Promise(resolve => { finish_ui = resolve; });
+	const cancellations = [];
+	f.session.rpc.ui.handlePendingElicitation = async args => { cancellations.push(args); return { success: true }; };
+	const data = { requestId: "native", question: "Choose", choices: ["A", "B"], allowFreeform: false };
+	const request = { ...f.message, id: NewId(), kind: "request", related_id: NewId(),
+		payload: { type: "user_input.requested", data, hash: RequestHash("user_input.requested", data) } };
+	await f.runtime.Handle(request);
+
+	// No elicitation.requested event arrives, so the runtime never learns the local request ID.
+	await f.runtime.Handle({ ...request, id: NewId(), kind: "resolution", payload: { request_id: "native", reason: "worker_runtime_completed" } });
+	finish_ui({ action: "accept", content: { answer: "B" } });
+	await new Promise(resolve => setImmediate(resolve));
+	await f.runtime.m_tail;
+	assert.equal(cancellations.length, 0);
+	assert.equal(f.runtime.m_operations.filter(x => x.body.kind === "decision").length, 0);
+	assert.ok(f.logs.some(x => /could not be withdrawn/.test(x[0])));
+});
+
 test("the worker honors the runtime's already-resolved outcome without retrying", async () =>
 {
 	const f = Fixture();

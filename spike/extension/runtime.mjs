@@ -187,6 +187,9 @@ export class RelayRuntime
 						mirror.resolved = true;
 						if (mirror.local_id)
 							await this.m_session.rpc.ui.handlePendingElicitation({ requestId: mirror.local_id, result: { action: "cancel" } });
+						else
+							// Without the local request ID there is no supported way to withdraw the form, so warn that it is now inert.
+							await this.m_session.log(`Satelite mirror ${message.payload.request_id} was resolved elsewhere but could not be withdrawn; any answer to the form still on screen is ignored.`);
 					}
 					await this.m_session.log(`Satelite request ${message.payload.request_id}: ${message.payload.reason ?? "resolved on worker"}.`);
 					break;
@@ -249,6 +252,8 @@ export class RelayRuntime
 		const data = event.data;
 		if (this.m_role === "proxy")
 		{
+			// The proxy observes no worker traffic, so record event types to distinguish a missing event from an unmatched one.
+			await this.m_bridge.Evidence(event.type, { event_id: event.id });
 			if (event.type === "elicitation.requested")
 			{
 				for (const [request_id, mirror] of this.m_mirrors)
