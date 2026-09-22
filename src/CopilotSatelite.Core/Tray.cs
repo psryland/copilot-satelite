@@ -18,12 +18,15 @@ public enum ETrayItemKind
 	Heading,
 	Peer,
 	AddMachine,
+	SharedSession,
+	ShareSession,
 	Quit,
 	Separator,
 }
 
-// One row of the tray menu. DeviceId is set only on rows that stand for a machine.
-public sealed record TrayItem(ETrayItemKind Kind, string Text, bool Enabled = true, string? DeviceId = null);
+// One row of the tray menu. DeviceId is set only on rows that stand for a machine, and ShareId only on rows
+// that stand for a session offered to one.
+public sealed record TrayItem(ETrayItemKind Kind, string Text, bool Enabled = true, string? DeviceId = null, string? ShareId = null);
 
 // Everything the menu is allowed to show. Presence is separate from the paired list because trust is
 // remembered on disk while presence is only true for as long as this process has been running.
@@ -32,6 +35,12 @@ public sealed record TrayState
 	public required string MachineName { get; init; }
 	public required IReadOnlyList<PairedPeer> Peers { get; init; }
 	public required IReadOnlyDictionary<string, EPeerPresence> Presence { get; init; }
+
+	// The sessions connected to this machine's bridge right now, which are the ones that can be offered.
+	public IReadOnlyList<SessionRef> Sessions { get; init; } = [];
+
+	// The sessions already offered to a machine.
+	public IReadOnlyList<Share> Shares { get; init; } = [];
 
 	// True only while the add-a-machine window is open, which is also the only time this machine announces itself.
 	public bool Adding { get; init; }
@@ -44,6 +53,9 @@ public static class TrayMenu
 	public const string AddText = "Add a machine…";
 	public const string AddingText = "Adding a machine…";
 	public const string NoneText = "No machines added yet";
+	public const string ShareText = "Share a session…";
+	public const string NoSessionsText = "No sessions connected";
+	public const string NoMachineToShareWithText = "Add a machine before sharing a session";
 	public const string QuitText = "Quit";
 
 	// Windows silently truncates a longer tray tip. Nothing of variable length goes into the tip, so it stays
@@ -77,11 +89,45 @@ public static class TrayMenu
 
 		items.Add(new TrayItem(ETrayItemKind.Separator, string.Empty, Enabled: false));
 
+		// What has been offered comes before the offer row, so the standing state is read first and the
+		// action last. Each row opens what the offer is, which is also where it can be withdrawn.
+		foreach (var share in state.Shares.OrderBy(s => s.Label, StringComparer.OrdinalIgnoreCase).ThenBy(s => s.ShareId, StringComparer.Ordinal))
+			items.Add(new TrayItem(ETrayItemKind.SharedSession, Describe(share, state), Enabled: true, share.PeerDeviceId, share.ShareId));
+
+		// Offering is disabled with the reason in the row rather than hidden, so a user looking for it finds
+		// out what is missing instead of concluding the feature is not there.
+		var (can_share, why_not) = CanShare(state);
+		items.Add(new TrayItem(ETrayItemKind.ShareSession, can_share ? ShareText : why_not, can_share));
+
+		items.Add(new TrayItem(ETrayItemKind.Separator, string.Empty, Enabled: false));
+
 		// Offering to add a second machine while one is already being added would start a competing
 		// announcement, so the row reports the flow instead of restarting it.
 		items.Add(new TrayItem(ETrayItemKind.AddMachine, state.Adding ? AddingText : AddText, !state.Adding));
 		items.Add(new TrayItem(ETrayItemKind.Quit, QuitText));
 		return items;
+	}
+
+	// Whether a session can be offered at all, and if not, the reason to show in its place. A missing machine
+	// is reported ahead of a missing session because adding one is what a user does first.
+	private static (bool can_share, string why_not) CanShare(TrayState state)
+	{
+		if (state.Peers.Count == 0)
+			return (false, NoMachineToShareWithText);
+
+		if (state.Sessions.Count == 0)
+			return (false, NoSessionsText);
+
+		return (true, ShareText);
+	}
+
+	private static string Describe(Share share, TrayState state)
+	{
+		// A machine that has been forgotten should have taken its offers with it. Naming the identifier rather
+		// than inventing a name means a row that should not exist is recognisable instead of plausible.
+		var peer = state.Peers.FirstOrDefault(p => p.DeviceId == share.PeerDeviceId);
+		var machine = peer?.DisplayName ?? share.PeerDeviceId;
+		return $"{share.Label} → {machine}";
 	}
 
 	// The hover text. It says how many machines are reachable rather than naming one, because a name long

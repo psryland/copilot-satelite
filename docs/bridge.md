@@ -248,6 +248,32 @@ Removing an installation that is already gone is not an error. That is exactly w
 when a previous attempt failed part way, and it still has to reach the startup entry and the
 data folder.
 
+## Sharing a session
+
+A session is offered to one machine at a time, under a name the other end displays. Both
+restrictions on an offer are the point of the feature rather than convenience checks: a machine
+that has not been paired has no key to authenticate with, so an offer naming it could never be
+used and would only sit in the menu looking like access that had been granted; and a session that
+is not connected has no generation that can be handed work.
+
+Withdrawing an offer fences the bindings derived from it. Stopping new bindings would not be
+enough, because a machine part way through a task would carry on with authority that is gone.
+
+Forgetting a machine takes away everything offered to it. Leaving the offers would mean pairing
+the machine again silently restored access that had been deliberately withdrawn.
+
+An offer survives its session disconnecting, because the bridge holds work for a session that
+will come back. What it does not survive is being offered again: a session that is not connected
+cannot be chosen.
+
+A session is named in the menu by the identifiers its runtime gave it, which mean nothing to a
+person. The label typed when it is offered is what both ends display. The identifiers are still
+shown when choosing, because with more than one session connected they are the only way to tell
+them apart.
+
+An offer to a machine that is no longer listed names the identifier rather than inventing a name.
+Such a row should not exist, and making it recognisable is better than making it plausible.
+
 ## What is still unproven
 
 Everything above is covered by tests on one machine over loopback. Real LAN transport, a network
@@ -270,4 +296,6 @@ never had .NET on it, and what Windows SmartScreen actually does to an unsigned 
 machine that has not seen it before, are not established here.
 
 The install, update and removal questions themselves are windows the user answers, and no test
-clicks them. What each answer then does is covered; that the right question is asked is not.
+clicks them. What each answer then does is covered; that the right question is asked is not. The
+same is true of the window that offers a session: the rules about what may be offered are
+covered, the window itself is not.

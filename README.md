@@ -21,6 +21,8 @@ The same application runs on both machines. Neither is a server.
 - **M5 — installing.** The application installs, updates, rolls back and removes itself within the
   user's own profile, and runs the bridge while it sits in the notification area. See
   [`docs/installing.md`](docs/installing.md).
+- **Sharing.** A connected session can be offered to a paired machine from the tray menu under a
+  name the other end displays, and the offer can be withdrawn.
 
 [`docs/bridge.md`](docs/bridge.md) records the rules all of this enforces, and why.
 

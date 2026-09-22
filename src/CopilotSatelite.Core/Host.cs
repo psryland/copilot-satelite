@@ -66,6 +66,13 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 	public Store Store => m_store;
 	public GrantBook Grants => m_grants;
 
+	// The sessions connected right now. Sharing can only offer these, because a share names a session
+	// generation and a generation that is not connected cannot be handed any work.
+	public IReadOnlyCollection<SessionRef> Sessions => [.. m_sessions.Keys];
+
+	// Raised when a session connects or disconnects, so the tray can offer what is actually there.
+	public event Action? SessionsChanged;
+
 	// Serving a session runs until its connection ends. A session that disconnects loses nothing durable: its
 	// undelivered work stays in the store and its generation stays authoritative until something replaces it.
 	public async Task ServeAsync(LocalConnection connection, CancellationToken cancel)
@@ -78,6 +85,7 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 			previous.Dispose();
 
 		m_sessions[channel.Session] = channel;
+		SessionsChanged?.Invoke();
 		try
 		{
 			while (!cancel.IsCancellationRequested)
@@ -94,7 +102,10 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 			// Only remove the channel if it is still the current one, or a reconnect that already replaced it
 			// would be evicted by its predecessor's cleanup.
 			if (m_sessions.TryGetValue(channel.Session, out var current) && ReferenceEquals(current, channel))
+			{
 				m_sessions.TryRemove(channel.Session, out _);
+				SessionsChanged?.Invoke();
+			}
 
 			AbandonOutstanding(channel);
 			channel.Dispose();

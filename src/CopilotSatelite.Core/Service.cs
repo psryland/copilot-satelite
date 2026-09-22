@@ -44,6 +44,8 @@ public sealed class BridgeService : IDisposable
 
 		foreach (var peer in m_peers)
 			m_trust.Pair(peer);
+
+		m_host.SessionsChanged += () => SessionsChanged?.Invoke();
 	}
 
 	public int Port { get; private set; }
@@ -55,14 +57,57 @@ public sealed class BridgeService : IDisposable
 	public Store Store => m_store;
 	public GrantBook Grants => m_grants;
 
+	// The sessions connected right now, which are the ones that can be offered to a machine.
+	public IReadOnlyCollection<SessionRef> Sessions => m_host.Sessions;
+
+	// The sessions currently offered to a machine.
+	public IReadOnlyCollection<Share> Shares => m_grants.Shares;
+
+	// The machines this one trusts.
+	public IReadOnlyCollection<PairedPeer> Peers => Paired();
+
 	// Raised when a machine connects or drops, so the tray can say so without polling.
 	public event Action? PresenceChanged;
+
+	// Raised when a session connects or disconnects, so the tray offers what is actually there.
+	public event Action? SessionsChanged;
 
 	// Mints the token one session presents when its extension connects. The token is what proves which session
 	// a connection is; the pipe's own restriction only proves it belongs to this user.
 	public BootstrapToken Register(SessionRef session)
 	{
 		return m_registry.Issue(session);
+	}
+
+	// Offers one connected session to one paired machine, under a label the other end will display.
+	//
+	// Both restrictions are the point of the feature rather than convenience checks. A machine that is not
+	// paired has no key to authenticate with, so a share naming it could never be used and would only sit in
+	// the menu looking like access that had been granted. A session that is not connected has no generation
+	// that can be handed work, and offering one would name a generation that no longer exists.
+	public Share Share(SessionRef worker, string peer_device_id, string label)
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace(peer_device_id);
+		ArgumentException.ThrowIfNullOrWhiteSpace(label);
+
+		if (!Paired().Any(p => p.DeviceId == peer_device_id))
+			throw new ProtocolException("A session can only be offered to a machine this one has paired with.");
+
+		if (!m_host.Sessions.Contains(worker))
+			throw new ProtocolException("A session can only be offered while it is connected.");
+
+		var share = m_grants.CreateShare(worker, peer_device_id, label);
+		SessionsChanged?.Invoke();
+		return share;
+	}
+
+	// Withdraws an offer. Any binding derived from it is fenced, so a machine already working through it
+	// cannot carry on with authority the offer no longer grants.
+	public void Unshare(string share_id)
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace(share_id);
+		m_grants.Unshare(share_id);
+		SessionsChanged?.Invoke();
 	}
 
 	// What can honestly be said about each machine right now.
@@ -103,6 +148,10 @@ public sealed class BridgeService : IDisposable
 		m_router.Drop(device_id);
 		Redial();
 		PresenceChanged?.Invoke();
+
+		// Forgetting a machine takes away everything offered to it, so the offers in the menu must be redrawn
+		// as well as the machines.
+		SessionsChanged?.Invoke();
 	}
 
 	// Runs until cancelled. The three loops are independent: a machine that cannot be reached must not stop

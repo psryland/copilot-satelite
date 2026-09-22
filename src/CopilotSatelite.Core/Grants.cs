@@ -27,6 +27,19 @@ public sealed class GrantBook
 	private readonly Dictionary<string, BindingRecord> m_bindings = [];
 	private readonly Lock m_lock = new();
 
+	// The shares that exist now. Unlike bindings, a revoked share is removed rather than kept with a reason,
+	// so this is exactly what a peer is currently allowed to bind to.
+	public IReadOnlyCollection<Share> Shares
+	{
+		get
+		{
+			lock (m_lock)
+			{
+				return [.. m_shares.Values];
+			}
+		}
+	}
+
 	public Share CreateShare(SessionRef worker, string peer_device_id, string label)
 	{
 		if (!worker.IsValid)
