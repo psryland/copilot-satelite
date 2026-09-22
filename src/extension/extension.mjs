@@ -23,7 +23,10 @@ const tools = Tools.map(tool => ({
 	...tool,
 	handler: async (args, invocation) =>
 	{
-		if (!runtime || invocation.sessionId !== identity.session.session_id)
+		if (!runtime)
+			throw new Error("This session is not connected to the Satelite bridge. Start the Satelite tray application.");
+
+		if (invocation.sessionId !== identity.session.session_id)
 			throw new Error("This extension only serves the session it connected as.");
 
 		switch (tool.name)
@@ -86,6 +89,7 @@ link.OnAttach(async client =>
 	{
 		runtime = new SessionRuntime(session, client);
 		session.on(event => void runtime.Schedule(() => runtime.OnEvent(event)).catch(() => {}));
+		await session.log("Satelite is connected. This session shares nothing until you share it.");
 		return;
 	}
 
@@ -106,5 +110,3 @@ process.once("SIGTERM", () =>
 	link.Stop();
 	process.exit(0);
 });
-
-await session.log("Satelite is connected. This session shares nothing until you share it.");
