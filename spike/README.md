@@ -3,6 +3,7 @@
 This is an opt-in, disposable experiment. Nothing installs an extension, changes a firewall rule, registers startup,
 starts a Copilot agent, or opens an app session automatically.
 Use two explicitly authorized test sessions, not unrelated active work.
+If a second PC is unavailable, use the single-PC rehearsal below: it covers the riskiest gates without LAN setup.
 
 ## What is implemented
 
@@ -37,6 +38,42 @@ The integration test starts two real bridge processes on **loopback only**, crea
 exercises the official MCP protocol, and stops its own processes and removes its own test directories.
 It covers authentication, peer/local access separation, durable transport retry, lost SDK acknowledgements, replacement generations,
 an exact 256-record capacity, and a failed durable write. The SDK-boundary tests use doubles: they do not run a model or grant any real approval.
+
+## Single-PC rehearsal (no second machine)
+
+Run this when a second PC is unavailable. It uses two authorized disposable sessions on one PC, each owning its own bridge,
+and exercises every gate except genuine LAN transport and cross-machine faults. It is a partial gate, not a substitute for the two-PC run.
+
+Both bridges listen on the default `127.0.0.1`, so no inbound firewall exception is involved.
+Each state directory holds a separate key, so the two bridges are genuinely distinct peers rather than one device trusting itself.
+Compare the two printed fingerprints directly in your own console: there is no untrusted channel to defend against here,
+which is exactly why this variant cannot validate the real pairing ceremony.
+
+```powershell
+$bridge = ".\spike\CopilotSatelite.Spike\bin\Debug\net10.0-windows\CopilotSatelite.Spike.dll"
+dotnet $bridge init .\.spike-state\rehearsal-proxy rehearsal-proxy 43171
+dotnet $bridge init .\.spike-state\rehearsal-worker rehearsal-worker 43172
+
+# Pair each with the other PRINTED fingerprint, not with its own
+dotnet $bridge pair .\.spike-state\rehearsal-proxy https://127.0.0.1:43172 WORKER-FINGERPRINT
+dotnet $bridge pair .\.spike-state\rehearsal-worker https://127.0.0.1:43171 PROXY-FINGERPRINT
+```
+
+Run each `dotnet $bridge run <state-dir>` in its own dedicated terminal, then install the extension into the two sessions exactly as
+described under "Load the extension only into the chosen sessions", using `role: "proxy"` with the proxy state directory and
+`role: "worker"` with the worker state directory. Each session must point at its **own** state directory and its own SDK session ID.
+
+| Probe | Rehearsal coverage |
+|---|---|
+| Task/reply/follow-up, busy/idle, local interleaving | Full. Background delivery and origin correlation are app behavior, not transport behavior. |
+| Questions/forms, plan/tool approval, concurrent decisions, stale mirror | Full. The two-UI race is between two app sessions, so one PC with two windows is sufficient. |
+| Lifecycle | Full for reload/clear/replace/unload; app exit is only testable for both sessions at once. |
+| Disconnect/reconnect | Partial. Bridge stop/restart is covered; network partition, peer unreachable, and asymmetric loss are not. |
+| Pairing and discovery | Not covered. Fingerprint verification over a real untrusted channel and non-loopback TLS remain unproven. |
+
+Record rehearsal results as a separate matrix marked single-PC, and do not mark a two-PC-only row as passing from it.
+The riskiest unknowns — background delivery, safe correlation, and authoritative two-UI decisions — are all inside the covered set,
+so a rehearsal failure is a genuine no-go signal even though a rehearsal pass is not a full go.
 
 ## Two-PC setup
 

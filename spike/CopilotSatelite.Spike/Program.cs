@@ -13,32 +13,17 @@ if (args.Length < 2)
 }
 
 var directory = Path.GetFullPath(args[1]);
-switch (args[0])
+
+// Setup mistakes are expected while following the runbook, so report them as a message rather than a crash dump.
+try
 {
-	case "init":
-	{
-		if (args.Length is < 4 or > 5)
-			throw new ArgumentException("init requires state-dir, name, port, and optional listen-address.");
-
-		Identity.Initialize(directory, args[2], int.Parse(args[3]), args.Length == 5 ? args[4] : "127.0.0.1");
-		return 0;
-	}
-	case "pair":
-	{
-		if (args.Length != 4)
-			throw new ArgumentException("pair requires state-dir, peer HTTPS origin, and full fingerprint.");
-
-		Identity.Pair(directory, args[2], args[3]);
-		return 0;
-	}
-	case "run":
-	{
-		break;
-	}
-	default:
-	{
-		throw new ArgumentException("Unknown spike command.");
-	}
+	if (Setup(args, directory) is int setup_result)
+		return setup_result;
+}
+catch (Exception error) when (error is ArgumentException or InvalidOperationException or FormatException or IOException)
+{
+	Console.Error.WriteLine(error.Message);
+	return 1;
 }
 
 var config = Wire.Read<BridgeConfig>(Path.Combine(directory, "config.json"));
@@ -187,3 +172,35 @@ var pump = Task.Run(async () =>
 await app.RunAsync();
 await pump;
 return 0;
+
+// Dispatches the one-shot setup commands. Returns the process exit code, or null when the caller should continue into the bridge.
+static int? Setup(string[] args, string directory)
+{
+	switch (args[0])
+	{
+		case "init":
+		{
+			if (args.Length is < 4 or > 5)
+				throw new ArgumentException("init requires state-dir, name, port, and optional listen-address.");
+
+			Identity.Initialize(directory, args[2], int.Parse(args[3]), args.Length == 5 ? args[4] : "127.0.0.1");
+			return 0;
+		}
+		case "pair":
+		{
+			if (args.Length != 4)
+				throw new ArgumentException("pair requires state-dir, peer HTTPS origin, and full fingerprint.");
+
+			Identity.Pair(directory, args[2], args[3]);
+			return 0;
+		}
+		case "run":
+		{
+			return null;
+		}
+		default:
+		{
+			throw new ArgumentException("Unknown spike command.");
+		}
+	}
+}
