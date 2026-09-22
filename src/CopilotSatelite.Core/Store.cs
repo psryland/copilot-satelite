@@ -200,6 +200,67 @@ public sealed class Store : IDisposable
 		}
 	}
 
+	// The highest sequence for which this side holds an unbroken run from the start of the stream. A gap stops
+	// the watermark, so a peer resuming from it re-sends the gap rather than assuming the later arrivals imply
+	// the earlier ones were received.
+	public long HighestContiguous(string binding_id, string direction)
+	{
+		lock (m_lock)
+		{
+			using var command = m_db.CreateCommand();
+			command.CommandText = """
+				select distinct sequence from messages
+				where binding_id = $binding and direction = $direction
+				order by sequence
+				""";
+			command.Parameters.AddWithValue("$binding", binding_id);
+			command.Parameters.AddWithValue("$direction", direction);
+
+			using var reader = command.ExecuteReader();
+
+			// Streams start at zero, so an empty side reports -1 and receives the whole stream.
+			var watermark = -1L;
+			while (reader.Read())
+			{
+				var sequence = reader.GetInt64(0);
+				if (sequence != watermark + 1)
+					break;
+
+				watermark = sequence;
+			}
+
+			return watermark;
+		}
+	}
+
+	// What to re-send to a peer that resumed from the given watermark. Messages whose authority was withdrawn are
+	// deliberately excluded: a reconnect must not become a way for fenced or revoked work to reach the peer.
+	public IReadOnlyList<StoredMessage> Replay(string binding_id, string direction, long after_sequence)
+	{
+		lock (m_lock)
+		{
+			using var command = m_db.CreateCommand();
+			command.CommandText = """
+				select message_id, binding_id, direction, sequence, frame, transport, delivery, detail,
+				       source_session_id, source_instance_id
+				from messages
+				where binding_id = $binding and direction = $direction and sequence > $after
+				  and transport not in ('GenerationInvalidated', 'Revoked')
+				order by sequence, rowid
+				""";
+			command.Parameters.AddWithValue("$binding", binding_id);
+			command.Parameters.AddWithValue("$direction", direction);
+			command.Parameters.AddWithValue("$after", after_sequence);
+
+			using var reader = command.ExecuteReader();
+			var rows = new List<StoredMessage>();
+			while (reader.Read())
+				rows.Add(Materialize(reader));
+
+			return rows;
+		}
+	}
+
 	public StoredMessage? Find(string message_id)
 	{
 		lock (m_lock)
