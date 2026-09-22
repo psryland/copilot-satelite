@@ -1,7 +1,7 @@
 import { joinSession } from "@github/copilot-sdk/extension";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
-import { BridgeClient } from "./bridge-client.mjs";
+import { BridgeLink } from "./link.mjs";
 import { SessionRuntime } from "./runtime.mjs";
 import { Tools } from "./tools.mjs";
 
@@ -70,16 +70,37 @@ session = await joinSession({ tools });
 if (session.sessionId !== config.expected_session_id)
 	throw new Error(`This extension is configured for session ${config.expected_session_id}, not ${session.sessionId}.`);
 
-bridge = await BridgeClient.Connect(config.pipe_name, config.bootstrap_token);
-runtime = new SessionRuntime(session, bridge, config.role);
+const link = new BridgeLink(config);
 
-bridge.OnDelivery((message_id, message) => runtime.Schedule(() => runtime.Deliver(message_id, message)).catch(() => {}));
-bridge.OnClosed(error => void session.log(`Satelite: the bridge connection ended (${error.message}). Work produced from now on cannot be sent.`, { level: "warning" }));
-session.on(event => void runtime.Schedule(() => runtime.OnEvent(event)).catch(() => {}));
+// Every connection, including one that replaces a dropped pipe, is wired the same way. The runtime outlives
+// the connection so that work produced during an outage is still waiting to be sent when it returns.
+link.OnAttach(async client =>
+{
+	bridge = client;
+	client.OnDelivery((message_id, message) => void runtime.Schedule(() => runtime.Deliver(message_id, message)).catch(() => {}));
+
+	if (runtime === undefined)
+	{
+		runtime = new SessionRuntime(session, client, config.role);
+		session.on(event => void runtime.Schedule(() => runtime.OnEvent(event)).catch(() => {}));
+		return;
+	}
+
+	await runtime.Rebind(client);
+	await session.log("Satelite reconnected to the bridge. Anything produced while it was away has been sent.");
+});
+
+// Without a renewal token the session cannot prove itself again, so it says so plainly rather than appearing
+// to be sharing when nothing it produces can leave this machine.
+link.OnGone(error => void session.log(
+	`Satelite lost its bridge connection and cannot re-establish it (${error.message}). Re-add this session from the tray application to share it again.`,
+	{ level: "error" }));
+
+await link.Start();
 
 process.once("SIGTERM", () =>
 {
-	bridge.Dispose();
+	link.Stop();
 	process.exit(0);
 });
 

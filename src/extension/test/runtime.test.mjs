@@ -237,6 +237,21 @@ test("a full outbox refuses new work rather than growing or discarding what is a
 	assert.equal(bridge.submitted[0].payload.payload.state, "held-0");
 });
 
+// The outbox outlives the connection precisely so a reply made during an outage is not lost. Reconnecting is
+// what finally sends it.
+test("work held during an outage is sent over the replacement connection", async () =>
+{
+	const { runtime } = Bound("worker", { fail_submit: true });
+
+	await assert.rejects(runtime.Send("reply", null, { prompt: "the build passed" }));
+
+	const replacement = FakeBridge();
+	await runtime.Rebind(replacement);
+
+	assert.equal(replacement.submitted.length, 1);
+	assert.deepEqual(replacement.submitted[0].payload.payload, { prompt: "the build passed" });
+});
+
 test("a shut down session stops sending", async () =>
 {
 	const { bridge, runtime } = Bound("worker");

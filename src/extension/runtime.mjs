@@ -82,6 +82,14 @@ export class SessionRuntime
 		await this.Flush();
 	}
 
+	// Attaches the session to a replacement bridge connection and sends whatever it produced during the
+	// outage. The outbox survives the connection precisely so a reply made meanwhile is not lost.
+	async Rebind(bridge)
+	{
+		this.m_bridge = bridge;
+		await this.Flush();
+	}
+
 	// The outbox is drained in order and an entry is removed only once the bridge has accepted it, so an outage
 	// leaves the remaining work queued rather than half-sent.
 	async Flush()
