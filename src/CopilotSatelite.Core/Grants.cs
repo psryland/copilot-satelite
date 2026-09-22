@@ -92,6 +92,46 @@ public sealed class GrantBook
 		}
 	}
 
+	public IReadOnlyCollection<BindingRecord> Bindings
+	{
+		get
+		{
+			lock (m_lock)
+			{
+				return m_bindings.Values.ToArray();
+			}
+		}
+	}
+
+	// The peer owns the share, so the binding it created has to be recorded here before its work can be
+	// authorized. Adopting the same binding again is how a reconnect re-establishes it without forking the
+	// conversation; adopting a conflicting definition of an existing binding is refused.
+	public Binding Adopt(Binding binding)
+	{
+		if (!binding.Proxy.IsValid || !binding.Worker.IsValid)
+			throw new ProtocolException("An adopted binding must name valid session generations.");
+
+		lock (m_lock)
+		{
+			if (m_bindings.TryGetValue(binding.BindingId, out var existing))
+			{
+				if (existing.Binding != binding)
+					throw new ProtocolException("This binding identity is already known with different participants.");
+
+				return existing.Binding;
+			}
+
+			// The same exclusivity the worker side enforces: one proxy per worker session, or two orchestrators
+			// could drive the same session without either seeing the other.
+			var bound = m_bindings.Values.FirstOrDefault(x => x.State == EBindingState.Active && x.Binding.Worker == binding.Worker);
+			if (bound is not null)
+				throw new ProtocolException("That worker session is already bound to a proxy.");
+
+			m_bindings[binding.BindingId] = new BindingRecord(binding, EBindingState.Active);
+			return binding;
+		}
+	}
+
 	// A reload replaces one side's instance while keeping its session. The old generation loses authority
 	// immediately; it is never silently carried over to the new one.
 	public void FenceGeneration(SessionRef replaced)
