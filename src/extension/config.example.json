@@ -1,0 +1,8 @@
+{
+  "pipe_name": "copilot-satelite-paul",
+  "bootstrap_token": "issued by the bridge when it registers this session; good for one connection",
+  "expected_session_id": "00000000000000000000000000000000",
+  "instance_id": "00000000000000000000000000000000",
+  "peer_device_id": "laptop",
+  "role": "worker"
+}

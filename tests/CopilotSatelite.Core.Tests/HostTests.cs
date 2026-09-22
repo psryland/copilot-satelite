@@ -1,0 +1,452 @@
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using CopilotSatelite.Core;
+
+namespace CopilotSatelite.Core.Tests;
+
+// Stands in for the peer transport so routing can be exercised without a network. It records what was handed
+// to it, which is what the tests assert on: the host's job is to decide what crosses, not how.
+internal sealed class FakePeer : IPeerChannel
+{
+	public List<Envelope> Sent { get; } = [];
+	public bool Connected { get; set; } = true;
+	public string? DeviceId { get; set; } = "peer-device";
+	public Exception? Fault { get; set; }
+
+	public Task SendAsync(Envelope message, CancellationToken cancel)
+	{
+		if (Fault is not null)
+			return Task.FromException(Fault);
+
+		Sent.Add(message);
+		return Task.CompletedTask;
+	}
+}
+
+// A session as the bridge sees it: an authenticated pipe client that issues control requests and receives both
+// the answers and unsolicited deliveries.
+internal sealed class FakeSession : IDisposable
+{
+	private readonly NamedPipeClientStream m_pipe;
+	private readonly StreamReader m_reader;
+	private readonly StreamWriter m_writer;
+
+	private FakeSession(NamedPipeClientStream pipe)
+	{
+		m_pipe = pipe;
+		m_reader = new StreamReader(pipe, Encoding.UTF8, false, 1024, leaveOpen: true);
+		m_writer = new StreamWriter(pipe, new UTF8Encoding(false), 1024, leaveOpen: true) { AutoFlush = true };
+	}
+
+	public static async Task<FakeSession> ConnectAsync(string pipe_name, string secret, CancellationToken cancel)
+	{
+		var pipe = new NamedPipeClientStream(".", pipe_name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+		await pipe.ConnectAsync(cancel);
+
+		var session = new FakeSession(pipe);
+		await session.m_writer.WriteLineAsync(secret.AsMemory(), cancel);
+		return session;
+	}
+
+	public async Task SendAsync<T>(EControlKind kind, string correlation_id, T payload, CancellationToken cancel)
+	{
+		await m_writer.WriteLineAsync(Control.Serialize(Control.Frame(kind, correlation_id, payload)).AsMemory(), cancel);
+	}
+
+	// The bridge greets every connection before anything else. Absorbing it here mirrors the real client and
+	// keeps each test reading the frame it is actually about.
+	public async Task<ControlFrame> ReadAsync(CancellationToken cancel)
+	{
+		while (true)
+		{
+			var line = await m_reader.ReadLineAsync(cancel) ?? throw new IOException("The bridge closed the connection.");
+			var frame = Control.Deserialize(line);
+			if (frame.Kind != EControlKind.Welcome)
+				return frame;
+
+			Renewal = Control.Read<WelcomeNotice>(frame).RenewalToken;
+		}
+	}
+
+	// The token this session would present to reconnect, once the bridge has offered one.
+	public string? Renewal { get; private set; }
+
+	// Most requests are a simple round trip, but a delivery can arrive while one is outstanding, so the reply is
+	// matched by correlation rather than by being whatever turned up next.
+	public async Task<ControlFrame> RequestAsync<T>(EControlKind kind, T payload, CancellationToken cancel)
+	{
+		var correlation_id = Ids.New();
+		await SendAsync(kind, correlation_id, payload, cancel);
+
+		while (true)
+		{
+			var frame = await ReadAsync(cancel);
+			if (frame.CorrelationId == correlation_id)
+				return frame;
+		}
+	}
+
+	public void Dispose()
+	{
+		m_reader.Dispose();
+		m_writer.Dispose();
+		m_pipe.Dispose();
+	}
+}
+
+// The host is exercised over a real named pipe rather than by calling its handlers directly, because the
+// properties worth proving include that identity comes from the connection.
+public sealed class HostTests : IAsyncLifetime
+{
+	private readonly CancellationTokenSource m_cancel = new(TimeSpan.FromSeconds(30));
+	private readonly BootstrapRegistry m_registry = new();
+	private readonly Store m_store = new(":memory:");
+	private readonly GrantBook m_grants = new();
+	private readonly FakePeer m_peer = new();
+	private readonly List<Task> m_serving = [];
+	private readonly string m_pipe_name = $"satelite-host-{Ids.New()}";
+	private BridgeHost m_host = null!;
+	private LocalEndpoint m_endpoint = null!;
+
+	public Task InitializeAsync()
+	{
+		m_host = new BridgeHost(m_store, m_grants, m_peer);
+		m_endpoint = new LocalEndpoint(m_pipe_name, m_registry);
+		return Task.CompletedTask;
+	}
+
+	// A connected session needs the host already serving it before it sends anything, so accepting and serving
+	// are started together and the caller only waits for the client side.
+	private async Task<FakeSession> JoinAsync(SessionRef session)
+	{
+		var token = m_registry.Issue(session);
+		var listener = m_endpoint.CreateListener();
+		var accept = m_endpoint.AcceptAsync(listener, m_cancel.Token);
+
+		var client = await FakeSession.ConnectAsync(m_pipe_name, token.Secret, m_cancel.Token);
+		var connection = await accept;
+		m_serving.Add(m_host.ServeAsync(connection, m_cancel.Token));
+		return client;
+	}
+
+	private Binding ShareAndBind(SessionRef worker, SessionRef proxy)
+	{
+		var share = m_grants.CreateShare(worker, "peer-device", "Laptop session");
+		return m_grants.Bind(share.ShareId, proxy);
+	}
+
+	private static SubmitRequest TaskFor(Binding binding, SessionRef target, string text = "do the thing")
+	{
+		return new SubmitRequest(EEnvelopeKind.Task, binding.BindingId, target, Make.Payload(text));
+	}
+
+	[Fact]
+	public async Task A_session_submits_work_and_the_bridge_sends_it_to_the_peer()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+
+		using var client = await JoinAsync(proxy);
+		var frame = await client.RequestAsync(EControlKind.Submit, TaskFor(binding, worker), m_cancel.Token);
+
+		Assert.Equal(EControlKind.Result, frame.Kind);
+		var result = Control.Read<SubmitResult>(frame);
+
+		var sent = Assert.Single(m_peer.Sent);
+		Assert.Equal(result.MessageId, sent.MessageId);
+		Assert.Equal(EEnvelopeKind.Task, sent.Kind);
+	}
+
+	// A session never states who it is. The bridge stamps the source from the connection, so a compromised or
+	// confused session cannot attribute work to a neighbour.
+	[Fact]
+	public async Task Work_is_attributed_to_the_connection_that_submitted_it()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+
+		using var client = await JoinAsync(proxy);
+		await client.RequestAsync(EControlKind.Submit, TaskFor(binding, worker), m_cancel.Token);
+
+		Assert.Equal(proxy, Assert.Single(m_peer.Sent).Source);
+	}
+
+	[Fact]
+	public async Task A_session_cannot_share_a_session_that_is_not_its_own()
+	{
+		var proxy = Make.Session();
+
+		using var client = await JoinAsync(proxy);
+		var frame = await client.RequestAsync(EControlKind.Share, new ShareRequest(Make.Session(), "peer-device", "Someone else"), m_cancel.Token);
+
+		Assert.Equal(EControlKind.Failure, frame.Kind);
+		Assert.Empty(m_grants.Bindings);
+	}
+
+	[Fact]
+	public async Task Work_for_a_binding_that_does_not_authorize_it_never_reaches_the_peer()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+
+		using var client = await JoinAsync(proxy);
+		var request = new SubmitRequest(EEnvelopeKind.Task, Ids.New(), worker, Make.Payload());
+		var frame = await client.RequestAsync(EControlKind.Submit, request, m_cancel.Token);
+
+		Assert.Equal(EControlKind.Failure, frame.Kind);
+		Assert.Empty(m_peer.Sent);
+	}
+
+	// A refusal has to name what went wrong, or the session has nothing to tell its user beyond that something
+	// failed somewhere.
+	[Fact]
+	public async Task A_refusal_explains_itself_and_leaves_the_connection_usable()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+
+		using var client = await JoinAsync(proxy);
+		var refused = await client.RequestAsync(EControlKind.Submit, new SubmitRequest(EEnvelopeKind.Task, Ids.New(), worker, Make.Payload()), m_cancel.Token);
+
+		Assert.Equal(EControlKind.Failure, refused.Kind);
+		Assert.False(string.IsNullOrWhiteSpace(Control.Read<FailureResult>(refused).Reason));
+
+		var accepted = await client.RequestAsync(EControlKind.Submit, TaskFor(binding, worker), m_cancel.Token);
+		Assert.Equal(EControlKind.Result, accepted.Kind);
+	}
+
+	[Fact]
+	public async Task Work_that_cannot_be_sent_is_recorded_as_held_rather_than_as_delivered()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+		m_peer.Connected = false;
+
+		using var client = await JoinAsync(proxy);
+		var frame = await client.RequestAsync(EControlKind.Submit, TaskFor(binding, worker), m_cancel.Token);
+
+		var result = Control.Read<SubmitResult>(frame);
+		var row = m_store.Find(result.MessageId);
+
+		Assert.Equal(ETransportState.Queued, row!.Transport);
+		Assert.Equal(EDeliveryState.Pending, row.Delivery);
+		Assert.Empty(m_peer.Sent);
+	}
+
+	[Fact]
+	public async Task A_failed_send_is_recorded_as_a_transport_failure_not_as_an_unknown_outcome()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+		m_peer.Fault = new IOException("the link dropped");
+
+		using var client = await JoinAsync(proxy);
+		var frame = await client.RequestAsync(EControlKind.Submit, TaskFor(binding, worker), m_cancel.Token);
+
+		var row = m_store.Find(Control.Read<SubmitResult>(frame).MessageId);
+		Assert.Equal(ETransportState.TransportFailed, row!.Transport);
+	}
+
+	[Fact]
+	public async Task Work_arriving_from_the_peer_is_delivered_to_the_session_it_names()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+		m_grants.Adopt(binding);
+
+		using var client = await JoinAsync(worker);
+		var inbound = Make.Envelope(EEnvelopeKind.Task, proxy, worker, binding.BindingId);
+		Assert.True(await m_host.AcceptFromPeerAsync(inbound, m_cancel.Token));
+
+		var frame = await client.ReadAsync(m_cancel.Token);
+		Assert.Equal(EControlKind.Delivery, frame.Kind);
+		Assert.Equal(inbound.MessageId, Control.Read<DeliveryNotice>(frame).Message.MessageId);
+	}
+
+	// The runtime's own identifier is what later correlates the work's output, so an admission that cannot name
+	// it is not an admission.
+	[Fact]
+	public async Task An_admitted_delivery_records_the_runtime_identifier_that_correlates_its_output()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+		m_grants.Adopt(binding);
+
+		using var client = await JoinAsync(worker);
+		var inbound = Make.Envelope(EEnvelopeKind.Task, proxy, worker, binding.BindingId);
+		await m_host.AcceptFromPeerAsync(inbound, m_cancel.Token);
+
+		var delivery = await client.ReadAsync(m_cancel.Token);
+		await client.SendAsync(EControlKind.Result, delivery.CorrelationId, new DeliveryOutcome(EDeliveryState.Admitted, "runtime-42", null), m_cancel.Token);
+
+		await WaitForDeliveryAsync(inbound.MessageId, EDeliveryState.Admitted);
+		Assert.Equal("runtime-42", m_store.Find(inbound.MessageId)!.Detail);
+	}
+
+	// An admission with nothing to correlate against would leave output that can never be matched to the work,
+	// so the claim is refused and the session keeps the delivery to report properly.
+	[Fact]
+	public async Task An_admission_that_names_no_runtime_message_is_refused_and_can_be_reported_again()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+		m_grants.Adopt(binding);
+
+		using var client = await JoinAsync(worker);
+		var inbound = Make.Envelope(EEnvelopeKind.Task, proxy, worker, binding.BindingId);
+		await m_host.AcceptFromPeerAsync(inbound, m_cancel.Token);
+
+		var delivery = await client.ReadAsync(m_cancel.Token);
+		await client.SendAsync(EControlKind.Result, delivery.CorrelationId, new DeliveryOutcome(EDeliveryState.Admitted, null, null), m_cancel.Token);
+
+		var refusal = await client.ReadAsync(m_cancel.Token);
+		Assert.Equal(EControlKind.Failure, refusal.Kind);
+		Assert.Contains("runtime message", Control.Read<FailureResult>(refusal).Reason);
+		Assert.NotEqual(EDeliveryState.Admitted, m_store.Find(inbound.MessageId)!.Delivery);
+
+		// The refused report did not consume the delivery, so the session can still resolve it honestly.
+		await client.SendAsync(EControlKind.Result, delivery.CorrelationId, new DeliveryOutcome(EDeliveryState.Admitted, "runtime-7", null), m_cancel.Token);
+		await WaitForDeliveryAsync(inbound.MessageId, EDeliveryState.Admitted);
+		Assert.Equal("runtime-7", m_store.Find(inbound.MessageId)!.Detail);
+	}
+
+	[Fact]
+	public async Task A_session_that_cannot_tell_whether_its_runtime_accepted_the_work_says_so()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+		m_grants.Adopt(binding);
+
+		using var client = await JoinAsync(worker);
+		var inbound = Make.Envelope(EEnvelopeKind.Task, proxy, worker, binding.BindingId);
+		await m_host.AcceptFromPeerAsync(inbound, m_cancel.Token);
+
+		var delivery = await client.ReadAsync(m_cancel.Token);
+		await client.SendAsync(EControlKind.Result, delivery.CorrelationId, new DeliveryOutcome(EDeliveryState.AdmissionUnknown, null, "send() never returned"), m_cancel.Token);
+
+		await WaitForDeliveryAsync(inbound.MessageId, EDeliveryState.AdmissionUnknown);
+		Assert.Single(m_store.Unresolved(binding.BindingId));
+	}
+
+	// A session that disappears mid-delivery leaves the bridge genuinely unable to say whether the runtime took
+	// the work. Recording it as failed would invite an unsafe automatic retry.
+	[Fact]
+	public async Task A_session_that_disconnects_mid_delivery_leaves_the_outcome_unknown()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+		m_grants.Adopt(binding);
+
+		var client = await JoinAsync(worker);
+		var inbound = Make.Envelope(EEnvelopeKind.Task, proxy, worker, binding.BindingId);
+		await m_host.AcceptFromPeerAsync(inbound, m_cancel.Token);
+
+		await client.ReadAsync(m_cancel.Token);
+		client.Dispose();
+
+		await WaitForDeliveryAsync(inbound.MessageId, EDeliveryState.AdmissionUnknown);
+	}
+
+	[Fact]
+	public async Task Work_for_a_session_that_is_not_connected_is_held_rather_than_discarded()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+		m_grants.Adopt(binding);
+
+		var inbound = Make.Envelope(EEnvelopeKind.Task, proxy, worker, binding.BindingId);
+		Assert.False(await m_host.AcceptFromPeerAsync(inbound, m_cancel.Token));
+
+		var row = m_store.Find(inbound.MessageId);
+		Assert.Equal(EDeliveryState.Pending, row!.Delivery);
+	}
+
+	// Reporting on a delivery is scoped to the connection that holds it, so a neighbouring session cannot mark
+	// someone else's work as handled.
+	[Fact]
+	public async Task A_session_cannot_report_on_a_delivery_it_was_never_given()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+		m_grants.Adopt(binding);
+
+		using var worker_client = await JoinAsync(worker);
+		var inbound = Make.Envelope(EEnvelopeKind.Task, proxy, worker, binding.BindingId);
+		await m_host.AcceptFromPeerAsync(inbound, m_cancel.Token);
+		await worker_client.ReadAsync(m_cancel.Token);
+
+		using var proxy_client = await JoinAsync(proxy);
+		var frame = await proxy_client.RequestAsync(EControlKind.Result, new DeliveryOutcome(EDeliveryState.Admitted, "stolen", null), m_cancel.Token);
+
+		Assert.Equal(EControlKind.Failure, frame.Kind);
+		Assert.NotEqual(EDeliveryState.Admitted, m_store.Find(inbound.MessageId)!.Delivery);
+	}
+
+	[Fact]
+	public async Task A_session_cannot_claim_to_be_the_bridge()
+	{
+		var proxy = Make.Session();
+
+		using var client = await JoinAsync(proxy);
+		var frame = await client.RequestAsync(EControlKind.Delivery, new DeliveryNotice(Make.Envelope()), m_cancel.Token);
+
+		Assert.Equal(EControlKind.Failure, frame.Kind);
+	}
+
+	[Fact]
+	public async Task Status_reports_the_peer_and_each_binding_this_machine_knows()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+		m_peer.Connected = false;
+
+		using var client = await JoinAsync(proxy);
+		await client.RequestAsync(EControlKind.Submit, TaskFor(binding, worker), m_cancel.Token);
+		var frame = await client.RequestAsync(EControlKind.Status, new object(), m_cancel.Token);
+
+		var status = Control.Read<StatusResult>(frame);
+		Assert.False(status.PeerConnected);
+
+		var reported = Assert.Single(status.Bindings);
+		Assert.Equal(binding.BindingId, reported.BindingId);
+		Assert.Equal(1, reported.Pending);
+	}
+
+	// Waits for the host's read loop to catch up rather than assuming a frame written by the client has already
+	// been processed, which would make these assertions a race.
+	private async Task WaitForDeliveryAsync(string message_id, EDeliveryState expected)
+	{
+		var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+		while (DateTime.UtcNow < deadline)
+		{
+			if (m_store.Find(message_id)?.Delivery == expected)
+				return;
+
+			await Task.Delay(25, m_cancel.Token);
+		}
+
+		Assert.Fail($"The delivery never reached {expected}; it is {m_store.Find(message_id)?.Delivery.ToString() ?? "missing"}.");
+	}
+
+	public async Task DisposeAsync()
+	{
+		await m_cancel.CancelAsync();
+		m_host.Dispose();
+		m_store.Dispose();
+		m_cancel.Dispose();
+	}
+}

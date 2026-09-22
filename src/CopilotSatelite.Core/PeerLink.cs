@@ -168,10 +168,10 @@ public sealed class PeerSession(Store store, GrantBook grants)
 		}
 	}
 
-	// Receives until the peer closes. A duplicate is absorbed by the store's durable-ID check, and an envelope
-	// that fails validation or authorization ends the connection rather than being skipped: continuing would
-	// leave a gap that the watermark would later report as successfully received.
-	public async Task PumpAsync(PeerLink link, CancellationToken cancel)
+	// Receives until the peer closes, handing each message to whatever accepts it. A duplicate is absorbed by the
+	// store's durable-ID check, and an envelope that fails validation or authorization ends the connection rather
+	// than being skipped: continuing would leave a gap that the watermark would later report as received.
+	public async Task PumpAsync(PeerLink link, Func<Envelope, CancellationToken, Task> accept, CancellationToken cancel)
 	{
 		while (!cancel.IsCancellationRequested)
 		{
@@ -179,9 +179,22 @@ public sealed class PeerSession(Store store, GrantBook grants)
 			if (message is null)
 				return;
 
-			m_grants.Authorize(message);
-			m_store.Enqueue(message, "inbound");
+			await accept(message, cancel).ConfigureAwait(false);
 		}
+	}
+
+	// Pumps into the store alone, for a bridge with no local session to route to. A host supplies its own accept
+	// so that arriving work is also delivered.
+	public Task PumpAsync(PeerLink link, CancellationToken cancel)
+	{
+		return PumpAsync(link, Record, cancel);
+	}
+
+	private Task Record(Envelope message, CancellationToken cancel)
+	{
+		m_grants.Authorize(message);
+		m_store.Enqueue(message, "inbound");
+		return Task.CompletedTask;
 	}
 }
 

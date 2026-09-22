@@ -10,6 +10,7 @@ public enum EBootstrapFailure
 	TokenAlreadyUsed,
 	TokenExpired,
 	GenerationReplaced,
+	WrongSession,
 }
 
 public sealed class BootstrapException(EBootstrapFailure reason, string message) : Exception(message)
@@ -42,6 +43,10 @@ public sealed class BootstrapRegistry
 	// Tokens are short-lived because one is written to disk for a session that is expected to connect
 	// immediately; a long window would leave a reusable impersonation credential lying in a config file.
 	public TimeSpan Lifetime { get; init; } = TimeSpan.FromMinutes(5);
+
+	// A renewal is never written anywhere, so the risk that makes disk tokens short-lived does not apply. It
+	// is still bounded, and a session that reconnects is given a fresh one, so the window does not accumulate.
+	public TimeSpan RenewalLifetime { get; init; } = TimeSpan.FromHours(1);
 
 	public BootstrapToken Issue(SessionRef session)
 	{
@@ -85,12 +90,34 @@ public sealed class BootstrapRegistry
 		}
 	}
 
-	// A connection never names its own session; the caller supplies the identity established at bootstrap and
-	// this confirms the message matches it. An identifier carried in the message itself is only ever a claim.
-	public static void RequireOwnEndpoint(ConnectionIdentity identity, Envelope message)
+	// Mints the token a session presents if it has to reconnect. It is handed out over a connection that has
+	// already proved which session it is, so a dropped pipe does not cost the session its identity, and it is
+	// never written to disk, so a config file left behind still cannot be replayed.
+	public BootstrapToken Renew(ConnectionIdentity identity)
 	{
-		if (message.Source != identity.Session)
-			throw new BootstrapException(EBootstrapFailure.UnknownToken, "A connection may only send messages as the session it authenticated as.");
+		lock (m_lock)
+		{
+			// Reissuing for the session identifier alone would resurrect a generation that has since been
+			// replaced, letting an old extension reclaim a session that has already reloaded.
+			if (!m_current.TryGetValue(identity.Session.SessionId, out var current) || current != identity.Session)
+				throw new BootstrapException(EBootstrapFailure.GenerationReplaced, "The session generation this connection authenticated as has been replaced.");
+
+			var issued = new BootstrapToken(
+				Secret: Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
+				Session: identity.Session,
+				ExpiresUtc: m_clock.GetUtcNow().UtcDateTime + RenewalLifetime);
+
+			m_tokens[issued.Secret] = issued;
+			return issued;
+		}
+	}
+
+	// A connection never names its own session; the caller supplies the identity established at bootstrap and
+	// this confirms the claim matches it. An identifier carried in a frame is only ever a claim.
+	public static void RequireOwnSession(ConnectionIdentity identity, SessionRef claimed)
+	{
+		if (claimed != identity.Session)
+			throw new BootstrapException(EBootstrapFailure.WrongSession, "A connection may only act as the session it authenticated as.");
 	}
 
 	public void Forget(SessionRef session)

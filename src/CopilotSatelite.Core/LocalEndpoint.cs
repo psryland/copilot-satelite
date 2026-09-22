@@ -18,23 +18,18 @@ public sealed class LocalConnection(Stream stream, StreamReader reader, Connecti
 
 	// Frames are newline-delimited JSON, so an oversized or unterminated frame is bounded by the reader rather
 	// than by however much a caller is willing to buffer.
-	public async Task<Envelope?> ReceiveAsync(CancellationToken cancel)
+	public async Task<ControlFrame?> ReceiveAsync(CancellationToken cancel)
 	{
 		var line = await m_reader.ReadLineAsync(cancel).ConfigureAwait(false);
 		if (line is null)
 			return null;
 
-		var message = Protocol.Deserialize(line);
-
-		// The connection's identity is the authority, not the identifier written in the frame.
-		BootstrapRegistry.RequireOwnEndpoint(Identity, message);
-		return message;
+		return Control.Deserialize(line);
 	}
 
-	public async Task SendAsync(Envelope message, CancellationToken cancel)
+	public async Task SendAsync(ControlFrame frame, CancellationToken cancel)
 	{
-		Protocol.Validate(message);
-		await m_writer.WriteLineAsync(Protocol.Serialize(message).AsMemory(), cancel).ConfigureAwait(false);
+		await m_writer.WriteLineAsync(Control.Serialize(frame).AsMemory(), cancel).ConfigureAwait(false);
 	}
 
 	public void Dispose()
@@ -92,7 +87,16 @@ public sealed class LocalEndpoint(string pipe_name, BootstrapRegistry registry)
 		{
 			var secret = await reader.ReadLineAsync(cancel).ConfigureAwait(false);
 			var identity = m_registry.Redeem(secret?.Trim());
-			return new LocalConnection(pipe, reader, identity);
+			var connection = new LocalConnection(pipe, reader, identity);
+
+			// The token just presented is spent. Handing over the next one before anything else is sent means a
+			// session that loses the pipe can always prove itself again without a human re-registering it.
+			var renewal = m_registry.Renew(identity);
+			await connection.SendAsync(
+				Control.Frame(EControlKind.Welcome, Ids.New(), new WelcomeNotice(renewal.Secret, renewal.ExpiresUtc)),
+				cancel).ConfigureAwait(false);
+
+			return connection;
 		}
 		catch
 		{

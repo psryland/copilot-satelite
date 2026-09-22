@@ -1,0 +1,12 @@
+{
+  "name": "copilot-satelite-extension",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check extension.mjs && node --check runtime.mjs && node --check bridge-client.mjs && node --check decisions.mjs && node --check tools.mjs"
+  },
+  "dependencies": {
+    "zod": "4.6.5"
+  }
+}

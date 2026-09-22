@@ -96,6 +96,66 @@ Both sides check that the peer speaks the same protocol version, and each compar
 version *it* is speaking rather than a compile-time constant — otherwise only one side refuses a
 mismatch and the other is left waiting.
 
+Both machines run the same application, so each one listens *and* dials, and two links can
+authenticate at the same moment. The survivor is the one dialled by the lower device identifier.
+Both sides compute that from the same two identifiers and so reach the same answer, which is what
+stops them from politely dropping both. A displaced link is stopped by disposing it, and the read
+loop treats that disposal as the intended stop rather than a fault.
+
+## Sessions
+
+A session reaches its bridge over a per-user named pipe. The pipe's ACL proves only that the
+connection comes from this account; the single-use bootstrap token presented on connect is what
+proves *which* session it is. Because identity is established once, at bootstrap, a session never
+states its own identity afterwards, and the bridge stamps the source on everything it sends. A
+session identifier carried in a frame is only ever a claim, so impersonating another session is
+not something the protocol allows to be attempted.
+
+The token in a session's configuration file is spent by the connection that uses it. The bridge
+therefore greets every accepted connection with a fresh single-use renewal token, over the
+connection whose identity it has already proved. The renewal is held only in memory: writing it
+down would recreate exactly the replayable credential that single-use tokens removed. A renewal
+cannot resurrect a generation that has since been replaced, or an extension belonging to a
+reloaded session could reclaim it.
+
+The consequence is deliberate: a dropped pipe is recoverable, but a session whose extension
+process dies has nothing left to prove itself with and must be re-added by a human.
+
+## Reconnecting
+
+The extension keeps its runtime across connections and replaces only the connection underneath.
+Work produced while the bridge is away stays in a bounded in-memory outbox and is sent when the
+replacement attaches; a full outbox refuses the *new* item, keeping the oldest, which is the one
+the other machine is already waiting on.
+
+A bridge that is merely restarting is retried with the same renewal, because only an attempt that
+actually reaches the bridge spends one. A connection that is closed before it is greeted has no
+renewal of its own, so the session stops rather than looping on a credential that can only be
+refused.
+
+## Exporting progress
+
+A remote human is shown tool *names* and a running count, and nothing else. Arguments, results,
+reasoning, and subagent output stay in the session that produced them. Progress is a courtesy so
+the other machine can see work is happening; it is not a window into the conversation.
+
+## Mirrored questions
+
+A question the worker's runtime is waiting on is exported with a hash of exactly what was shown,
+and the proxy refuses to display anything whose hash does not match. An answer given on the proxy
+is only ever a *proposal*: it is sent back, and the worker's own runtime is the only thing that
+can accept it. Nothing is resolved locally on the proxy.
+
+Because the worker can resolve a request while a form is still open elsewhere, a resolution
+retires the mirror. An answer given after that point is discarded rather than sent, and a
+resolution that arrives before the form has even appeared retires it the moment it does. Where
+the form's local identifier is not known it cannot be closed at all, so the human is told it is
+inert instead of being left to answer something that will be ignored.
+
+A question delivered twice — which is what a reconnect replay does — shows one form and still
+settles both deliveries. Returning without an outcome would leave the replayed delivery
+outstanding on the bridge forever.
+
 ## Reading framed streams
 
 Every place two frames can be in flight at once has the same hazard: a buffering reader placed
@@ -109,3 +169,8 @@ peer resume exchange — and it is invisible in tests that do not put a second f
 Everything above is covered by tests on one machine over loopback. Real LAN transport, a network
 partition that loses traffic in one direction only, verifying a fingerprint over an untrusted
 channel, and both applications exiting at once can only be established on two machines.
+
+The session behaviour is tested against a stand-in for the Copilot session runtime, not the real
+one. That a task, its reply, and a follow-up genuinely arrive in a live session, and that a native
+question answered on one machine at the same moment as its mirror resolves cleanly, are the two
+things a second machine is needed to establish.

@@ -75,25 +75,79 @@ public class BootstrapTests
 	}
 
 	[Fact]
-	public void A_connection_cannot_send_messages_as_a_session_it_did_not_authenticate_as()
+	public void A_connection_is_given_the_token_it_will_need_to_reconnect()
 	{
 		var registry = new BootstrapRegistry();
 		var session = Make.Session();
 		var identity = registry.Redeem(registry.Issue(session).Secret);
 
-		var impersonation = Make.Envelope(source: Make.Session(), target: session);
+		var renewal = registry.Renew(identity);
 
-		Assert.Throws<BootstrapException>(() => BootstrapRegistry.RequireOwnEndpoint(identity, impersonation));
+		Assert.NotEqual(renewal.Secret, identity.Session.InstanceId);
+		Assert.Equal(session, registry.Redeem(renewal.Secret).Session);
+	}
+
+	// Renewal exists so a dropped pipe does not cost a session its identity, but it must not become a standing
+	// credential: each one is spent by the reconnection that uses it.
+	[Fact]
+	public void A_renewal_token_is_spent_by_the_reconnection_that_uses_it()
+	{
+		var registry = new BootstrapRegistry();
+		var identity = registry.Redeem(registry.Issue(Make.Session()).Secret);
+		var renewal = registry.Renew(identity);
+		registry.Redeem(renewal.Secret);
+
+		var error = Assert.Throws<BootstrapException>(() => registry.Redeem(renewal.Secret));
+		Assert.Equal(EBootstrapFailure.UnknownToken, error.Reason);
+	}
+
+	// A session that has reloaded is a different generation. Renewing on the old connection would hand the
+	// departed extension a way back in, claiming a session that has already moved on.
+	[Fact]
+	public void A_connection_whose_session_has_since_reloaded_cannot_renew()
+	{
+		var registry = new BootstrapRegistry();
+		var session_id = Ids.New();
+		var identity = registry.Redeem(registry.Issue(new SessionRef(session_id, Ids.New())).Secret);
+		registry.Issue(new SessionRef(session_id, Ids.New()));
+
+		var error = Assert.Throws<BootstrapException>(() => registry.Renew(identity));
+		Assert.Equal(EBootstrapFailure.GenerationReplaced, error.Reason);
+	}
+
+	// Forgetting a session must take its renewal with it, or unsharing would leave a working credential behind.
+	[Fact]
+	public void Forgetting_a_session_invalidates_the_renewal_it_was_holding()
+	{
+		var registry = new BootstrapRegistry();
+		var session = Make.Session();
+		var identity = registry.Redeem(registry.Issue(session).Secret);
+		var renewal = registry.Renew(identity);
+
+		registry.Forget(session);
+
+		var error = Assert.Throws<BootstrapException>(() => registry.Redeem(renewal.Secret));
+		Assert.Equal(EBootstrapFailure.UnknownToken, error.Reason);
 	}
 
 	[Fact]
-	public void A_connection_may_send_messages_as_itself()
+	public void A_connection_cannot_act_as_a_session_it_did_not_authenticate_as()
 	{
 		var registry = new BootstrapRegistry();
 		var session = Make.Session();
 		var identity = registry.Redeem(registry.Issue(session).Secret);
 
-		BootstrapRegistry.RequireOwnEndpoint(identity, Make.Envelope(source: session));
+		Assert.Throws<BootstrapException>(() => BootstrapRegistry.RequireOwnSession(identity, Make.Session()));
+	}
+
+	[Fact]
+	public void A_connection_may_act_as_itself()
+	{
+		var registry = new BootstrapRegistry();
+		var session = Make.Session();
+		var identity = registry.Redeem(registry.Issue(session).Secret);
+
+		BootstrapRegistry.RequireOwnSession(identity, session);
 	}
 }
 
@@ -153,7 +207,7 @@ public sealed class LocalEndpointTests : IDisposable
 	}
 
 	[Fact]
-	public async Task A_bootstrapped_connection_carries_a_task_end_to_end()
+	public async Task A_bootstrapped_connection_carries_a_frame_end_to_end()
 	{
 		var registry = new BootstrapRegistry();
 		var session = Make.Session();
@@ -176,15 +230,15 @@ public sealed class LocalEndpointTests : IDisposable
 
 		// The frame is sent before the peer returns to its read loop. A pipe with no buffer would deadlock here,
 		// so this also covers the buffering rule rather than only the round trip.
-		var sent = Make.Envelope(source: session);
-		await writer.WriteLineAsync(Protocol.Serialize(sent));
+		var sent = Control.Frame(EControlKind.Status, Ids.New(), new StatusResult(false, null, []));
+		await writer.WriteLineAsync(Control.Serialize(sent));
 
 		var received = await connection.ReceiveAsync(m_cancel.Token).WaitAsync(TimeSpan.FromSeconds(10), m_cancel.Token);
-		Assert.Equal(sent.MessageId, received!.MessageId);
+		Assert.Equal(sent.CorrelationId, received!.CorrelationId);
 	}
 
 	[Fact]
-	public async Task A_bootstrapped_connection_still_cannot_send_as_another_session()
+	public async Task A_bootstrapped_connection_is_told_how_to_reconnect_before_anything_else()
 	{
 		var registry = new BootstrapRegistry();
 		var session = Make.Session();
@@ -203,8 +257,39 @@ public sealed class LocalEndpointTests : IDisposable
 		await writer.WriteLineAsync(token.Secret);
 
 		using var connection = await accept;
-		await writer.WriteLineAsync(Protocol.Serialize(Make.Envelope(source: Make.Session())));
 
-		await Assert.ThrowsAsync<BootstrapException>(() => connection.ReceiveAsync(m_cancel.Token).WaitAsync(TimeSpan.FromSeconds(10), m_cancel.Token));
+		var reader = new StreamReader(client, Encoding.UTF8);
+		var line = await reader.ReadLineAsync(m_cancel.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(10), m_cancel.Token);
+		var frame = Control.Deserialize(line!);
+
+		Assert.Equal(EControlKind.Welcome, frame.Kind);
+
+		// The token offered is a working one for this same session, which is the whole point of sending it.
+		var welcome = Control.Read<WelcomeNotice>(frame);
+		Assert.Equal(session, registry.Redeem(welcome.RenewalToken).Session);
+	}
+
+	[Fact]
+	public async Task A_frame_this_build_cannot_parse_is_refused_rather_than_ignored()
+	{
+		var registry = new BootstrapRegistry();
+		var token = registry.Issue(Make.Session());
+
+		var name = PipeName();
+		var endpoint = new LocalEndpoint(name, registry);
+		using var listener = endpoint.CreateListener();
+
+		var accept = endpoint.AcceptAsync(listener, m_cancel.Token);
+
+		using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+		await client.ConnectAsync(m_cancel.Token);
+
+		var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
+		await writer.WriteLineAsync(token.Secret);
+
+		using var connection = await accept;
+		await writer.WriteLineAsync("{\"version\":1,\"kind\":\"status\"}");
+
+		await Assert.ThrowsAsync<ProtocolException>(() => connection.ReceiveAsync(m_cancel.Token).WaitAsync(TimeSpan.FromSeconds(10), m_cancel.Token));
 	}
 }
