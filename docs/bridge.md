@@ -128,6 +128,13 @@ Enrolling makes the named generation the current one, which retires any token st
 generation it replaces. A session that reloads is therefore not reachable through the extension it
 reloaded away from.
 
+The identifier a session enrols with is not the one Copilot gave it. Protocol identifiers are
+opaque 32-character hex, and a host session identifier is a dashed UUID that is nothing of the
+sort, so the extension hashes it into the protocol's shape rather than bending the wire format to
+one host's choice. The hash is stable, which is what lets a reconnection and the retirement of an
+earlier run still recognise the same session, and it is defined for any identifier the host might
+use in future.
+
 ### Renewal
 
 A token is spent by the connection that uses it. The bridge therefore greets every accepted
