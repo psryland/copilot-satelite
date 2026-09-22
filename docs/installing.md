@@ -75,6 +75,21 @@ default is to keep them, so a later installation carries on where this one left 
 remove them means every machine must be paired again, and the other machines will refuse this one
 until you forget it there too.
 
+## Sharing a session
+
+Once both machines are paired, right-click the tray icon and choose **Share a session…**. Pick a
+connected session, pick the machine, and give it a name — the name is what you will see on the
+other machine, so make it one you will recognise.
+
+Sessions are listed by the identifiers their runtime gave them, which are not meaningful. With
+one session connected there is nothing to choose between; with several, the identifier is the
+only thing that tells them apart.
+
+To stop sharing, click the offer's row in the menu and confirm. Anything the other machine is
+doing through it stops immediately.
+
+Forgetting a machine also stops everything shared with it.
+
 ## What the two folders are for
 
 | Folder | Contents | Survives an update | Survives removal |

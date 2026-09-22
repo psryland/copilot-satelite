@@ -191,4 +191,110 @@ public class TrayMenuTests
 			Presence = new Dictionary<string, EPeerPresence>(),
 		};
 	}
+
+	// --- Offering a session to a machine ---
+
+	private static TrayItem ShareRow(TrayState state)
+	{
+		return TrayMenu.Build(state).Single(i => i.Kind == ETrayItemKind.ShareSession);
+	}
+
+	[Fact]
+	public void Offering_a_session_needs_a_machine_to_offer_it_to()
+	{
+		var row = ShareRow(State("desktop"));
+
+		Assert.False(row.Enabled);
+		Assert.Equal(TrayMenu.NoMachineToShareWithText, row.Text);
+	}
+
+	[Fact]
+	public void Offering_a_session_needs_a_session()
+	{
+		var row = ShareRow(State("desktop", Peer("laptop", "Laptop")));
+
+		Assert.False(row.Enabled);
+		Assert.Equal(TrayMenu.NoSessionsText, row.Text);
+	}
+
+	// A missing machine is reported ahead of a missing session, because adding one is what a user does first.
+	[Fact]
+	public void With_neither_a_machine_nor_a_session_the_machine_is_what_is_asked_for()
+	{
+		var row = ShareRow(State("desktop") with { Sessions = [] });
+
+		Assert.Equal(TrayMenu.NoMachineToShareWithText, row.Text);
+	}
+
+	[Fact]
+	public void A_machine_and_a_connected_session_are_enough_to_offer_one()
+	{
+		var state = State("desktop", Peer("laptop", "Laptop")) with { Sessions = [Make.Session()] };
+		var row = ShareRow(state);
+
+		Assert.True(row.Enabled);
+		Assert.Equal(TrayMenu.ShareText, row.Text);
+	}
+
+	[Fact]
+	public void An_offered_session_is_listed_with_the_machine_it_was_offered_to()
+	{
+		var state = State("desktop", Peer("laptop", "Laptop")) with
+		{
+			Sessions = [Make.Session()],
+			Shares = [new Share("share-1", Make.Session(), "laptop", "Physics sandbox")],
+		};
+
+		var row = TrayMenu.Build(state).Single(i => i.Kind == ETrayItemKind.SharedSession);
+		Assert.Equal("Physics sandbox → Laptop", row.Text);
+		Assert.Equal("share-1", row.ShareId);
+		Assert.Equal("laptop", row.DeviceId);
+	}
+
+	// A row that should not exist must be recognisable rather than plausible, so an offer to a machine that is
+	// no longer listed names the identifier instead of inventing a name for it.
+	[Fact]
+	public void An_offer_to_a_machine_that_is_no_longer_listed_names_the_identifier()
+	{
+		var state = State("desktop", Peer("laptop", "Laptop")) with
+		{
+			Shares = [new Share("share-1", Make.Session(), "a-machine-that-is-gone", "Physics sandbox")],
+		};
+
+		var row = TrayMenu.Build(state).Single(i => i.Kind == ETrayItemKind.SharedSession);
+		Assert.Equal("Physics sandbox → a-machine-that-is-gone", row.Text);
+	}
+
+	// Offers settle into a fixed order so a row does not move out from under the pointer.
+	[Fact]
+	public void Offers_are_listed_in_a_settled_order()
+	{
+		var state = State("desktop", Peer("laptop", "Laptop")) with
+		{
+			Shares =
+			[
+				new Share("share-2", Make.Session(), "laptop", "Zebra"),
+				new Share("share-1", Make.Session(), "laptop", "Apple"),
+			],
+		};
+
+		var rows = TrayMenu.Build(state).Where(i => i.Kind == ETrayItemKind.SharedSession).Select(i => i.ShareId).ToArray();
+		Assert.Equal(["share-1", "share-2"], rows);
+	}
+
+	// What is already offered is read before the row that offers more.
+	[Fact]
+	public void What_is_offered_is_listed_before_the_row_that_offers_a_session()
+	{
+		var state = State("desktop", Peer("laptop", "Laptop")) with
+		{
+			Sessions = [Make.Session()],
+			Shares = [new Share("share-1", Make.Session(), "laptop", "Physics sandbox")],
+		};
+
+		var items = TrayMenu.Build(state);
+		var offered = items.ToList().FindIndex(i => i.Kind == ETrayItemKind.SharedSession);
+		var offer = items.ToList().FindIndex(i => i.Kind == ETrayItemKind.ShareSession);
+		Assert.True(offered < offer, "The offer row came before what is already offered.");
+	}
 }

@@ -78,8 +78,57 @@ internal sealed class TrayShell : IDisposable
 			MachineName = m_identity.DisplayName,
 			Peers = m_peers,
 			Presence = m_bridge.Presence(),
+			Sessions = [.. m_bridge.Sessions],
+			Shares = [.. m_bridge.Shares],
 			Adding = m_adding,
 		};
+	}
+
+	// Offers a session to a machine. The bridge decides whether the offer is allowed, so a session that
+	// disconnects between the menu opening and the window closing is refused rather than half granted.
+	private void ShareSession()
+	{
+		var sessions = m_bridge.Sessions.ToArray();
+		var machines = m_peers.ToArray();
+		if (sessions.Length == 0 || machines.Length == 0)
+			return;
+
+		using var window = new ShareForm(sessions, machines);
+		window.ShowDialog();
+		if (window.Offer is not { } offer)
+			return;
+
+		try
+		{
+			m_bridge.Share(offer.worker, offer.device_id, offer.label);
+		}
+		catch (ProtocolException error)
+		{
+			MessageBox.Show(
+				$"That session could not be shared.\n\n{error.Message}",
+				"Copilot Satelite",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Warning);
+		}
+
+		Rebuild();
+	}
+
+	// Withdraws an offer. It is confirmed because the other machine may be part way through work that this
+	// stops, and the row it is reached from is a single click away.
+	private void StopSharing(string share_id, string description)
+	{
+		var answer = MessageBox.Show(
+			$"Stop sharing \u201c{description}\u201d?\n\nAnything the other machine is doing through it stops, and it has to be shared again before that machine can send more work.",
+			"Stop sharing",
+			MessageBoxButtons.YesNo,
+			MessageBoxIcon.Warning,
+			MessageBoxDefaultButton.Button2);
+
+		if (answer == DialogResult.Yes)
+			m_bridge.Unshare(share_id);
+
+		Rebuild();
 	}
 
 	private void Rebuild()
@@ -117,6 +166,26 @@ internal sealed class TrayShell : IDisposable
 					{
 						var device_id = item.DeviceId;
 						entry.Click += (_, _) => Show_machine(device_id);
+					}
+
+					menu.Items.Add(entry);
+					break;
+				}
+				case ETrayItemKind.ShareSession:
+				{
+					var entry = new ToolStripMenuItem(item.Text) { Enabled = item.Enabled };
+					entry.Click += (_, _) => ShareSession();
+					menu.Items.Add(entry);
+					break;
+				}
+				case ETrayItemKind.SharedSession:
+				{
+					var entry = new ToolStripMenuItem(item.Text) { Enabled = item.Enabled };
+					if (item.ShareId != null)
+					{
+						var share_id = item.ShareId;
+						var text = item.Text;
+						entry.Click += (_, _) => StopSharing(share_id, text);
 					}
 
 					menu.Items.Add(entry);
