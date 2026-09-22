@@ -1,0 +1,140 @@
+using System.Text.Json;
+
+namespace CopilotSatelite.Core;
+
+// What a session can ask its own bridge to do, and what the bridge sends back. These never cross the network:
+// a peer's request arrives as an envelope and is authorized against the grant book, never as a control frame.
+public enum EControlKind
+{
+	// Session to bridge.
+	Share,
+	Unshare,
+	Bind,
+	Submit,
+	Status,
+	Abandon,
+	Resubmit,
+
+	// Bridge to session.
+	Delivery,
+	Result,
+	Failure,
+}
+
+// Correlates a response with the request that caused it. A delivery is unsolicited and carries its own
+// identifier so the session can report the outcome of that specific message.
+public sealed record ControlFrame
+{
+	public required int Version { get; init; }
+	public required EControlKind Kind { get; init; }
+	public required string CorrelationId { get; init; }
+	public required JsonElement Payload { get; init; }
+}
+
+public sealed record ShareRequest(SessionRef Worker, string PeerDeviceId, string Label);
+public sealed record ShareResult(string ShareId);
+public sealed record UnshareRequest(string ShareId);
+public sealed record BindRequest(string ShareId, SessionRef Proxy);
+public sealed record BindResult(Binding Binding);
+
+// A session submits the envelope it wants sent. The bridge assigns the sequence, because a session that chose
+// its own could overwrite a neighbour's place in the stream.
+public sealed record SubmitRequest(EEnvelopeKind Kind, string BindingId, SessionRef Target, JsonElement Payload)
+{
+	public string? TaskId { get; init; }
+	public string? ReplyToId { get; init; }
+	public DecisionRef? Decision { get; init; }
+}
+
+public sealed record SubmitResult(string MessageId, long Sequence);
+
+// Reported per binding so a session can say which conversation is impaired rather than only that "something"
+// is wrong. Unresolved counts messages awaiting a human decision about an unknown outcome.
+public sealed record BindingStatus(string BindingId, EBindingState State, string? Reason, int Pending, int Unresolved);
+public sealed record StatusResult(bool PeerConnected, string? PeerDeviceId, IReadOnlyList<BindingStatus> Bindings);
+
+public sealed record AbandonRequest(string MessageId, string Reason);
+public sealed record ResubmitRequest(string MessageId, JsonElement Payload, string Reason);
+
+// Confirms an operation whose only result is naming what it acted on.
+public sealed record AcknowledgedResult(string Id);
+
+// A message the peer sent, already authorized and durably recorded. The frame carrying it is correlated by the
+// message identifier, so the session's outcome names that specific delivery without repeating it.
+public sealed record DeliveryNotice(Envelope Message);
+
+// How a session reports the fate of a delivery. Admitted carries the runtime's own identifier for the work,
+// which is what later correlates its output; unknown means the session could not establish whether the
+// runtime accepted it, and is never resolved by guessing.
+public sealed record DeliveryOutcome(EDeliveryState State, string? RuntimeMessageId, string? Detail);
+
+public sealed record FailureResult(string Reason);
+
+public static class Control
+{
+	// A control payload is small by nature; the generous envelope bound would let a session spool an unbounded
+	// request through a channel that has no queue to absorb it.
+	public const int MaxPayloadBytes = 16 * 1024;
+
+	public static ControlFrame Frame<T>(EControlKind kind, string correlation_id, T payload)
+	{
+		if (!Ids.IsId(correlation_id))
+			throw new ProtocolException("A control correlation identifier must be 32-character lowercase hex.");
+
+		return new ControlFrame
+		{
+			Version = Protocol.Version,
+			Kind = kind,
+			CorrelationId = correlation_id,
+			Payload = JsonSerializer.SerializeToElement(payload, Protocol.Json),
+		};
+	}
+
+	public static void Validate(ControlFrame frame)
+	{
+		if (frame.Version != Protocol.Version)
+			throw new ProtocolException($"Unsupported protocol version {frame.Version}; this build speaks {Protocol.Version}.");
+
+		if (!Ids.IsId(frame.CorrelationId))
+			throw new ProtocolException("A control correlation identifier must be 32-character lowercase hex.");
+
+		if (frame.Payload.ValueKind != JsonValueKind.Object)
+			throw new ProtocolException("Control payloads are JSON objects.");
+
+		if (frame.Payload.GetRawText().Length > MaxPayloadBytes)
+			throw new ProtocolException($"Control payload exceeds the {MaxPayloadBytes} byte limit.");
+	}
+
+	// Deserializing is part of validation: a frame whose payload does not match its kind is refused here rather
+	// than surfacing later as a null reference in whichever handler happened to receive it.
+	public static T Read<T>(ControlFrame frame)
+	{
+		var value = frame.Payload.Deserialize<T>(Protocol.Json);
+		return value ?? throw new ProtocolException($"A {frame.Kind} frame carried no usable {typeof(T).Name}.");
+	}
+
+	public static string Serialize(ControlFrame frame)
+	{
+		Validate(frame);
+		return JsonSerializer.Serialize(frame, Protocol.Json);
+	}
+
+	public static ControlFrame Deserialize(string text)
+	{
+		ControlFrame? frame;
+		try
+		{
+			frame = JsonSerializer.Deserialize<ControlFrame>(text, Protocol.Json);
+		}
+		catch (JsonException error)
+		{
+			throw new ProtocolException($"Malformed control frame: {error.Message}");
+		}
+
+		if (frame is null)
+			throw new ProtocolException("Malformed control frame: the frame was null.");
+
+		Validate(frame);
+		return frame;
+	}
+}

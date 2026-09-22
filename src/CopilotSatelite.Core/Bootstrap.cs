@@ -10,6 +10,7 @@ public enum EBootstrapFailure
 	TokenAlreadyUsed,
 	TokenExpired,
 	GenerationReplaced,
+	WrongSession,
 }
 
 public sealed class BootstrapException(EBootstrapFailure reason, string message) : Exception(message)
@@ -86,11 +87,11 @@ public sealed class BootstrapRegistry
 	}
 
 	// A connection never names its own session; the caller supplies the identity established at bootstrap and
-	// this confirms the message matches it. An identifier carried in the message itself is only ever a claim.
-	public static void RequireOwnEndpoint(ConnectionIdentity identity, Envelope message)
+	// this confirms the claim matches it. An identifier carried in a frame is only ever a claim.
+	public static void RequireOwnSession(ConnectionIdentity identity, SessionRef claimed)
 	{
-		if (message.Source != identity.Session)
-			throw new BootstrapException(EBootstrapFailure.UnknownToken, "A connection may only send messages as the session it authenticated as.");
+		if (claimed != identity.Session)
+			throw new BootstrapException(EBootstrapFailure.WrongSession, "A connection may only act as the session it authenticated as.");
 	}
 
 	public void Forget(SessionRef session)

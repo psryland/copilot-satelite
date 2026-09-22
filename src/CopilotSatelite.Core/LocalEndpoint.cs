@@ -18,23 +18,18 @@ public sealed class LocalConnection(Stream stream, StreamReader reader, Connecti
 
 	// Frames are newline-delimited JSON, so an oversized or unterminated frame is bounded by the reader rather
 	// than by however much a caller is willing to buffer.
-	public async Task<Envelope?> ReceiveAsync(CancellationToken cancel)
+	public async Task<ControlFrame?> ReceiveAsync(CancellationToken cancel)
 	{
 		var line = await m_reader.ReadLineAsync(cancel).ConfigureAwait(false);
 		if (line is null)
 			return null;
 
-		var message = Protocol.Deserialize(line);
-
-		// The connection's identity is the authority, not the identifier written in the frame.
-		BootstrapRegistry.RequireOwnEndpoint(Identity, message);
-		return message;
+		return Control.Deserialize(line);
 	}
 
-	public async Task SendAsync(Envelope message, CancellationToken cancel)
+	public async Task SendAsync(ControlFrame frame, CancellationToken cancel)
 	{
-		Protocol.Validate(message);
-		await m_writer.WriteLineAsync(Protocol.Serialize(message).AsMemory(), cancel).ConfigureAwait(false);
+		await m_writer.WriteLineAsync(Control.Serialize(frame).AsMemory(), cancel).ConfigureAwait(false);
 	}
 
 	public void Dispose()

@@ -62,6 +62,19 @@ public sealed class Store : IDisposable
 	// success can rely on the message surviving a restart.
 	public StoredMessage Enqueue(Envelope message, string direction)
 	{
+		return Add(message, direction, assign_sequence: false);
+	}
+
+	// Locally originated work has its place in the stream chosen here, inside the transaction that records it,
+	// because two sessions submitting at the same moment would otherwise be handed the same sequence and one
+	// would silently take the other's place during replay.
+	public StoredMessage Append(Envelope message, string direction)
+	{
+		return Add(message, direction, assign_sequence: true);
+	}
+
+	private StoredMessage Add(Envelope message, string direction, bool assign_sequence)
+	{
 		Protocol.Validate(message);
 
 		lock (m_lock)
@@ -80,6 +93,9 @@ public sealed class Store : IDisposable
 			var depth = Count(message.BindingId, direction, transaction);
 			if (depth >= Protocol.MaxQueueDepth)
 				throw new ProtocolException($"Queue for this binding is full ({Protocol.MaxQueueDepth}); refusing rather than dropping older work.");
+
+			if (assign_sequence)
+				message = message with { Sequence = HighestSequence(message.BindingId, direction, transaction) + 1 };
 
 			var row = new StoredMessage(
 				MessageId: message.MessageId,
@@ -255,7 +271,7 @@ public sealed class Store : IDisposable
 				throw new InvalidOperationException("A resubmission must be a new message, not the ambiguous one.");
 
 			Update(message_id, row.Transport, EDeliveryState.Failed, reason);
-			return Enqueue(replacement, row.Direction);
+			return Append(replacement, row.Direction);
 		}
 	}
 
@@ -383,6 +399,18 @@ public sealed class Store : IDisposable
 		command.Parameters.AddWithValue("$binding", binding_id);
 		command.Parameters.AddWithValue("$direction", direction);
 		return (long)(command.ExecuteScalar() ?? 0L);
+	}
+
+	// The highest sequence ever used for this stream, including messages that have since failed or been fenced.
+	// Reusing a retired sequence would make the peer's contiguity check accept a gap as filled.
+	private long HighestSequence(string binding_id, string direction, SqliteTransaction transaction)
+	{
+		using var command = m_db.CreateCommand();
+		command.Transaction = transaction;
+		command.CommandText = "select coalesce(max(sequence), -1) from messages where binding_id = $binding and direction = $direction";
+		command.Parameters.AddWithValue("$binding", binding_id);
+		command.Parameters.AddWithValue("$direction", direction);
+		return (long)(command.ExecuteScalar() ?? -1L);
 	}
 
 	private static StoredMessage Materialize(SqliteDataReader reader)

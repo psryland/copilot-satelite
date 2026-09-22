@@ -75,25 +75,23 @@ public class BootstrapTests
 	}
 
 	[Fact]
-	public void A_connection_cannot_send_messages_as_a_session_it_did_not_authenticate_as()
+	public void A_connection_cannot_act_as_a_session_it_did_not_authenticate_as()
 	{
 		var registry = new BootstrapRegistry();
 		var session = Make.Session();
 		var identity = registry.Redeem(registry.Issue(session).Secret);
 
-		var impersonation = Make.Envelope(source: Make.Session(), target: session);
-
-		Assert.Throws<BootstrapException>(() => BootstrapRegistry.RequireOwnEndpoint(identity, impersonation));
+		Assert.Throws<BootstrapException>(() => BootstrapRegistry.RequireOwnSession(identity, Make.Session()));
 	}
 
 	[Fact]
-	public void A_connection_may_send_messages_as_itself()
+	public void A_connection_may_act_as_itself()
 	{
 		var registry = new BootstrapRegistry();
 		var session = Make.Session();
 		var identity = registry.Redeem(registry.Issue(session).Secret);
 
-		BootstrapRegistry.RequireOwnEndpoint(identity, Make.Envelope(source: session));
+		BootstrapRegistry.RequireOwnSession(identity, session);
 	}
 }
 
@@ -153,7 +151,7 @@ public sealed class LocalEndpointTests : IDisposable
 	}
 
 	[Fact]
-	public async Task A_bootstrapped_connection_carries_a_task_end_to_end()
+	public async Task A_bootstrapped_connection_carries_a_frame_end_to_end()
 	{
 		var registry = new BootstrapRegistry();
 		var session = Make.Session();
@@ -176,19 +174,18 @@ public sealed class LocalEndpointTests : IDisposable
 
 		// The frame is sent before the peer returns to its read loop. A pipe with no buffer would deadlock here,
 		// so this also covers the buffering rule rather than only the round trip.
-		var sent = Make.Envelope(source: session);
-		await writer.WriteLineAsync(Protocol.Serialize(sent));
+		var sent = Control.Frame(EControlKind.Status, Ids.New(), new StatusResult(false, null, []));
+		await writer.WriteLineAsync(Control.Serialize(sent));
 
 		var received = await connection.ReceiveAsync(m_cancel.Token).WaitAsync(TimeSpan.FromSeconds(10), m_cancel.Token);
-		Assert.Equal(sent.MessageId, received!.MessageId);
+		Assert.Equal(sent.CorrelationId, received!.CorrelationId);
 	}
 
 	[Fact]
-	public async Task A_bootstrapped_connection_still_cannot_send_as_another_session()
+	public async Task A_frame_this_build_cannot_parse_is_refused_rather_than_ignored()
 	{
 		var registry = new BootstrapRegistry();
-		var session = Make.Session();
-		var token = registry.Issue(session);
+		var token = registry.Issue(Make.Session());
 
 		var name = PipeName();
 		var endpoint = new LocalEndpoint(name, registry);
@@ -203,8 +200,8 @@ public sealed class LocalEndpointTests : IDisposable
 		await writer.WriteLineAsync(token.Secret);
 
 		using var connection = await accept;
-		await writer.WriteLineAsync(Protocol.Serialize(Make.Envelope(source: Make.Session())));
+		await writer.WriteLineAsync("{\"version\":1,\"kind\":\"status\"}");
 
-		await Assert.ThrowsAsync<BootstrapException>(() => connection.ReceiveAsync(m_cancel.Token).WaitAsync(TimeSpan.FromSeconds(10), m_cancel.Token));
+		await Assert.ThrowsAsync<ProtocolException>(() => connection.ReceiveAsync(m_cancel.Token).WaitAsync(TimeSpan.FromSeconds(10), m_cancel.Token));
 	}
 }
