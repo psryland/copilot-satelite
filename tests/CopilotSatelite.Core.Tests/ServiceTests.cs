@@ -1,0 +1,218 @@
+using System.Net;
+using System.Net.Sockets;
+using CopilotSatelite.Core;
+
+namespace CopilotSatelite.Core.Tests;
+
+// Two whole bridges, each assembled the way the tray assembles one, talking to each other over a real
+// connection. The unit tests prove the parts; these prove that starting the service is enough to make a machine
+// reachable, and that stopping trusting a machine actually stops it.
+public sealed class ServiceTests : IDisposable
+{
+	private readonly CancellationTokenSource m_cancel = new(TimeSpan.FromSeconds(60));
+	private readonly List<string> m_paths = [];
+	private readonly List<BridgeService> m_services = [];
+
+	private readonly MachineIdentity m_desktop = new("desktop", "127.0.0.1", DeviceIdentity.Create("desktop"));
+	private readonly MachineIdentity m_laptop = new("laptop", "127.0.0.1", DeviceIdentity.Create("laptop"));
+
+	// The machines are named by address rather than by hostname so the test reaches the loopback interface
+	// instead of depending on this machine's name resolving to something a test can answer on.
+	private PairedPeer AsPeer(MachineIdentity machine)
+	{
+		return new PairedPeer(machine.DeviceId, machine.Fingerprint, machine.DisplayName);
+	}
+
+	private Store NewStore()
+	{
+		var path = Path.Combine(Path.GetTempPath(), $"satelite-{Ids.New()}.db");
+		m_paths.Add(path);
+		return new Store(path);
+	}
+
+	// A port nothing is using. Asking the system for one and letting it go is racy in principle, but the window
+	// is tiny and the alternative is a fixed port that collides with a real installation.
+	private static int FreePort()
+	{
+		using var probe = new TcpListener(IPAddress.Loopback, 0);
+		probe.Start();
+		var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+		probe.Stop();
+		return port;
+	}
+
+	private BridgeService NewService(MachineIdentity machine, IEnumerable<PairedPeer> peers, int port, int dial_port)
+	{
+		var service = new BridgeService(machine, NewStore(), peers, $@"satelite-test-{Ids.New()}", port)
+		{
+			DialPort = dial_port,
+		};
+
+		m_services.Add(service);
+		return service;
+	}
+
+	// Both machines run and each can reach the other, which is what a pair of tray applications amounts to.
+	private (BridgeService desktop, BridgeService laptop) Pair()
+	{
+		var desktop_port = FreePort();
+		var laptop_port = FreePort();
+
+		var desktop = NewService(m_desktop, [AsPeer(m_laptop)], desktop_port, laptop_port);
+		var laptop = NewService(m_laptop, [AsPeer(m_desktop)], laptop_port, desktop_port);
+
+		_ = desktop.RunAsync(m_cancel.Token);
+		_ = laptop.RunAsync(m_cancel.Token);
+		return (desktop, laptop);
+	}
+
+	// Polls rather than waits on an event, because the thing being waited for is the product of several loops
+	// and an event would have to be added to the product purely so a test could observe it.
+	private static async Task<bool> Until(Func<bool> settled, TimeSpan timeout)
+	{
+		var deadline = DateTime.UtcNow + timeout;
+		while (DateTime.UtcNow < deadline)
+		{
+			if (settled())
+				return true;
+
+			await Task.Delay(50);
+		}
+
+		return settled();
+	}
+
+	private static bool Connected(BridgeService service, string device_id)
+	{
+		return service.Presence().GetValueOrDefault(device_id) == EPeerPresence.Connected;
+	}
+
+	[Fact]
+	public async Task Two_machines_that_have_paired_find_each_other_without_being_told_to()
+	{
+		var (desktop, laptop) = Pair();
+
+		Assert.True(await Until(() => Connected(desktop, "laptop"), TimeSpan.FromSeconds(30)), "The desktop never saw the laptop.");
+		Assert.True(await Until(() => Connected(laptop, "desktop"), TimeSpan.FromSeconds(30)), "The laptop never saw the desktop.");
+	}
+
+	// The point of the whole thing: work recorded on one machine turns up on the other because the service is
+	// running, with nothing in the test driving the transfer.
+	[Fact]
+	public async Task Work_held_on_one_machine_is_carried_to_the_other_once_they_connect()
+	{
+		var (desktop, laptop) = Pair();
+
+		var worker = Make.Session();
+		var proxy = Make.Session();
+		var share = desktop.Grants.CreateShare(worker, "laptop", "Laptop session");
+		var binding = desktop.Grants.Bind(share.ShareId, proxy);
+		laptop.Grants.Adopt(binding);
+
+		var sent = Make.Envelope(source: proxy, target: worker, binding_id: binding.BindingId, sequence: 0);
+		desktop.Store.Enqueue(sent, "outbound");
+
+		Assert.True(
+			await Until(() => laptop.Store.Find(sent.MessageId) is not null, TimeSpan.FromSeconds(30)),
+			"The work never reached the other machine.");
+	}
+
+	// Forgetting a machine has to take effect at once. Withdrawing trust alone only decides the next handshake,
+	// so a machine already connected would keep working until it chose to hang up.
+	[Fact]
+	public async Task A_machine_that_is_forgotten_loses_its_connection_immediately()
+	{
+		var (desktop, laptop) = Pair();
+		Assert.True(await Until(() => Connected(desktop, "laptop"), TimeSpan.FromSeconds(30)), "The machines never connected.");
+
+		desktop.Forget("laptop");
+
+		Assert.False(desktop.Presence().ContainsKey("laptop"));
+		Assert.True(
+			await Until(() => !Connected(laptop, "desktop"), TimeSpan.FromSeconds(30)),
+			"The forgotten machine still had a live connection.");
+	}
+
+	// A machine nobody has paired with is not reachable at all. The port is opened because there is someone to
+	// answer, not because the application is running.
+	[Fact]
+	public async Task A_machine_with_nothing_paired_is_not_listening()
+	{
+		var port = FreePort();
+		var alone = NewService(m_desktop, [], port, port);
+		_ = alone.RunAsync(m_cancel.Token);
+
+		// Long enough that the listening loop has certainly had its turn; it opens the port immediately when
+		// there is a machine to answer.
+		await Task.Delay(TimeSpan.FromSeconds(3), m_cancel.Token);
+
+		using var caller = new TcpClient();
+		await Assert.ThrowsAnyAsync<SocketException>(async () => await caller.ConnectAsync(IPAddress.Loopback, port, m_cancel.Token));
+	}
+
+	// Being on the same network and knowing the port is not enough. Only a machine whose key was seen during a
+	// pairing is answered.
+	[Fact]
+	public async Task A_machine_that_was_never_paired_with_cannot_connect()
+	{
+		var desktop_port = FreePort();
+
+		// The desktop trusts the laptop, so it is listening; the stranger holds a key nobody has agreed to.
+		var desktop = NewService(m_desktop, [AsPeer(m_laptop)], desktop_port, FreePort());
+		_ = desktop.RunAsync(m_cancel.Token);
+
+		using var stranger_key = DeviceIdentity.Create("stranger");
+		var stranger_trust = new PeerTrust();
+		stranger_trust.Pair(AsPeer(m_desktop));
+
+		Assert.True(
+			await Until(() => Reachable(desktop_port), TimeSpan.FromSeconds(30)),
+			"The machine never started listening.");
+
+		using var socket = new TcpClient();
+		await socket.ConnectAsync(IPAddress.Loopback, desktop_port, m_cancel.Token);
+
+		// The refusal may surface either in the handshake or on first use of the connection, because under
+		// TLS 1.3 the other side's rejection is not reported until the connection carries something.
+		await Assert.ThrowsAnyAsync<Exception>(async () =>
+		{
+			using var link = await PeerLink.ConnectAsync(socket.GetStream(), stranger_key, stranger_trust, "127.0.0.1", m_cancel.Token);
+			await link.ExchangeResumeAsync(
+				new ResumeRequest { Version = Protocol.Version, DeviceId = "stranger", Watermarks = [] },
+				m_cancel.Token);
+		});
+
+		Assert.False(Connected(desktop, "stranger"));
+	}
+
+	private static bool Reachable(int port)
+	{
+		try
+		{
+			using var probe = new TcpClient();
+			probe.Connect(IPAddress.Loopback, port);
+			return true;
+		}
+		catch (SocketException)
+		{
+			return false;
+		}
+	}
+
+	public void Dispose()
+	{
+		m_cancel.Cancel();
+		foreach (var service in m_services)
+			service.Dispose();
+
+		m_cancel.Dispose();
+		m_desktop.Certificate.Dispose();
+		m_laptop.Certificate.Dispose();
+
+		foreach (var path in m_paths)
+		{
+			foreach (var suffix in new[] { "", "-wal", "-shm" })
+				File.Delete(path + suffix);
+		}
+	}
+}

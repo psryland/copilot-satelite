@@ -114,6 +114,22 @@ public sealed class PeerRouter(Store store, GrantBook grants, string device_id) 
 		}
 	}
 
+	// Drops the link to one machine immediately, for when the user stops trusting it. Withdrawing trust alone
+	// only takes effect at the next handshake, so a machine already connected would keep its link until it
+	// chose to hang up.
+	public void Drop(string device_id)
+	{
+		lock (m_adoption)
+		{
+			if (m_link is null || m_link.Peer.DeviceId != device_id)
+				return;
+
+			var dropped = m_link;
+			m_link = null;
+			dropped.Dispose();
+		}
+	}
+
 	// Clears the link only if it is still the current one, so a link that was already displaced does not report
 	// the bridge as disconnected on its way out.
 	private void Retire(PeerLink link)
