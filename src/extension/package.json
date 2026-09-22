@@ -4,6 +4,6 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "check": "node --check extension.mjs && node --check runtime.mjs && node --check bridge-client.mjs && node --check decisions.mjs && node --check tools.mjs && node --check link.mjs && node --check identity.mjs"
+    "check": "node --check extension.mjs && node --check runtime.mjs && node --check bridge-client.mjs && node --check decisions.mjs && node --check tools.mjs && node --check link.mjs && node --check identity.mjs && node --check peer-status.mjs"
   }
 }

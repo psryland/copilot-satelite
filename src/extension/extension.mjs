@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { userInfo } from "node:os";
 import { Identify } from "./identity.mjs";
 import { BridgeLink } from "./link.mjs";
+import { PeerDeviceId } from "./peer-status.mjs";
 import { SessionRuntime } from "./runtime.mjs";
 import { Tools } from "./tools.mjs";
 
@@ -55,8 +56,9 @@ const tools = Tools.map(tool => ({
 					return Refuse("This session is already acting as the proxy for another session and cannot also be shared as a worker.");
 
 				const status = await bridge.Request("status", {});
-				if (!status.device_id)
-					return Refuse("This machine is not paired with another one yet, so there is nobody to share with.");
+				const peer_device_id = PeerDeviceId(status);
+				if (!peer_device_id)
+					return Refuse("This machine is not connected to its paired machine yet, so there is nobody to share with.");
 
 				// Sharing is what lets another machine send work here, so it is the human's decision and not
 				// something the model can arrange on its own.
@@ -65,7 +67,7 @@ const tools = Tools.map(tool => ({
 					return { resultType: "rejected", textResultForLlm: "Sharing declined." };
 
 				const share = await bridge.Request("share", {
-					worker: identity.session, peer_device_id: status.device_id, label: args.label,
+					worker: identity.session, peer_device_id, label: args.label,
 				});
 
 				// Being offered to another machine is what makes this session the worker, and it cannot later
