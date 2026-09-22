@@ -14,12 +14,34 @@ public sealed class PeerRouter(Store store, GrantBook grants, string device_id) 
 
 	public bool Connected
 	{
-		get => m_link is not null;
+		get
+		{
+			lock (m_adoption)
+			{
+				return m_link is not null;
+			}
+		}
 	}
 
 	public string? DeviceId
 	{
-		get => m_link?.Peer.DeviceId;
+		get
+		{
+			lock (m_adoption)
+			{
+				return m_link?.Peer.DeviceId;
+			}
+		}
+	}
+
+	// Reports whether the current surviving link belongs to one machine. A duplicate link that is discarded
+	// must not make that machine look absent while its selected link is still carrying traffic.
+	public bool ConnectedTo(string device_id)
+	{
+		lock (m_adoption)
+		{
+			return m_link?.Peer.DeviceId == device_id;
+		}
 	}
 
 	// Both machines run the same application, so each listens and each dials, and two links can authenticate at

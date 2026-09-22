@@ -311,7 +311,10 @@ public sealed class BridgeService : IDisposable
 		}
 		finally
 		{
-			Note(device_id, EPeerPresence.Absent);
+			// Both machines can authenticate simultaneous links before they select the same survivor. A
+			// discarded duplicate must not overwrite the presence reported by the link still carrying traffic.
+			if (!m_router.ConnectedTo(device_id))
+				Note(device_id, EPeerPresence.Absent);
 		}
 	}
 

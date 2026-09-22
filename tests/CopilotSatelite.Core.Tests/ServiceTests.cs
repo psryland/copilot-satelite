@@ -110,6 +110,34 @@ public sealed class ServiceTests : IDisposable
 		Assert.True(await Until(() => Connected(laptop, "desktop"), TimeSpan.FromSeconds(30)), "The laptop never saw the desktop.");
 	}
 
+	// A second authenticated connection can finish just after the preferred link becomes active. Rejecting that
+	// duplicate must not let its teardown overwrite the presence of the link that continues carrying traffic.
+	[Fact]
+	public async Task A_discarded_duplicate_does_not_hide_the_surviving_connection()
+	{
+		var desktop_port = FreePort();
+		var laptop_port = FreePort();
+		var desktop = NewService(m_desktop, [AsPeer(m_laptop)], desktop_port, laptop_port);
+		var laptop = NewService(m_laptop, [AsPeer(m_desktop)], laptop_port, desktop_port);
+		_ = desktop.RunAsync(m_cancel.Token);
+		_ = laptop.RunAsync(m_cancel.Token);
+		Assert.True(await Until(() => Connected(laptop, "desktop"), TimeSpan.FromSeconds(30)), "The machines never connected.");
+
+		// The laptop prefers links dialled by the lower desktop identifier, so another incoming desktop link is
+		// guaranteed to lose without displacing the connection already selected.
+		var trust = new PeerTrust();
+		trust.Pair(AsPeer(m_laptop));
+		using var socket = new TcpClient();
+		await socket.ConnectAsync(IPAddress.Loopback, laptop_port, m_cancel.Token);
+		using var duplicate = await PeerLink.ConnectAsync(socket.GetStream(), m_desktop.Certificate, trust, m_laptop.DisplayName, m_cancel.Token);
+		await duplicate.ExchangeResumeAsync(
+			new ResumeRequest { Version = Protocol.Version, DeviceId = m_desktop.DeviceId, Watermarks = [] },
+			m_cancel.Token);
+
+		await Task.Delay(TimeSpan.FromSeconds(1), m_cancel.Token);
+		Assert.True(Connected(laptop, "desktop"));
+	}
+
 	// The point of the whole thing: work recorded on one machine turns up on the other because the service is
 	// running, with nothing in the test driving the transfer.
 	[Fact]
