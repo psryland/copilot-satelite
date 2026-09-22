@@ -9,8 +9,8 @@ internal sealed class TrayShell : IDisposable
 	private readonly NotifyIcon m_icon;
 	private readonly MachineStore m_store;
 	private readonly MachineIdentity m_identity;
-	private readonly GrantBook m_grants = new();
-	private readonly Dictionary<string, EPeerPresence> m_presence = [];
+	private readonly BridgeService m_bridge;
+	private readonly CancellationTokenSource m_running = new();
 	private List<PairedPeer> m_peers;
 	private bool m_adding;
 
@@ -19,6 +19,12 @@ internal sealed class TrayShell : IDisposable
 		m_store = new MachineStore(Folder());
 		m_identity = m_store.LoadOrCreate();
 		m_peers = [.. m_store.LoadPeers()];
+
+		// The bridge runs inside this process, so it starts when the icon appears and dies with it. A machine
+		// that is not running its tray application is simply a machine that is not available.
+		m_bridge = new BridgeService(m_identity, new Store(Path.Combine(Folder(), "bridge.db")), m_peers, PipeName);
+		m_bridge.PresenceChanged += On_presence_changed;
+		_ = m_bridge.RunAsync(m_running.Token);
 
 		m_icon = new NotifyIcon
 		{
@@ -33,6 +39,10 @@ internal sealed class TrayShell : IDisposable
 		Rebuild();
 	}
 
+	// The local endpoint session extensions connect to. It is per-user rather than per-machine because the
+	// bridge serves only the account it runs in.
+	public static string PipeName => $"CopilotSatelite.{Environment.UserName}";
+
 	// Where this machine's identity and the machines it trusts are kept.
 	public static string Folder()
 	{
@@ -41,9 +51,24 @@ internal sealed class TrayShell : IDisposable
 
 	public void Dispose()
 	{
+		// Stopping the bridge before the icon goes means the paired machine sees the link close rather than
+		// waiting for a connection that is never coming back.
+		m_running.Cancel();
+		m_bridge.PresenceChanged -= On_presence_changed;
+		m_bridge.Dispose();
+		m_running.Dispose();
+
 		// The icon lingers in the notification area until the shell is told the process has gone.
 		m_icon.Visible = false;
 		m_icon.Dispose();
+	}
+
+	// The bridge reports presence from whichever task noticed the change, so the update is moved to the thread
+	// that owns the icon before anything is touched.
+	private void On_presence_changed()
+	{
+		if (m_icon.ContextMenuStrip is { IsHandleCreated: true } menu)
+			menu.BeginInvoke(Rebuild);
 	}
 
 	private TrayState State()
@@ -52,7 +77,7 @@ internal sealed class TrayShell : IDisposable
 		{
 			MachineName = m_identity.DisplayName,
 			Peers = m_peers,
-			Presence = m_presence,
+			Presence = m_bridge.Presence(),
 			Adding = m_adding,
 		};
 	}
@@ -141,7 +166,7 @@ internal sealed class TrayShell : IDisposable
 		if (peer is null)
 			return;
 
-		using var window = new MachineForm(peer, m_presence.GetValueOrDefault(device_id, EPeerPresence.NeverSeen));
+		using var window = new MachineForm(peer, m_bridge.Presence().GetValueOrDefault(device_id, EPeerPresence.NeverSeen));
 		window.ShowDialog();
 		if (window.Forgotten)
 			Forget(peer);
@@ -149,25 +174,23 @@ internal sealed class TrayShell : IDisposable
 		Rebuild();
 	}
 
-	// Forgetting a machine withdraws what was shared with it before the machine itself is dropped, so there is
-	// no moment where it is no longer listed but its work is still authorized.
+	// Forgetting a machine withdraws what was shared with it and drops its connection before the machine itself
+	// is dropped, so there is no moment where it is no longer listed but its work is still authorized.
 	private void Forget(PairedPeer peer)
 	{
-		m_grants.RevokePeer(peer.DeviceId, "machine_forgotten");
+		m_bridge.Forget(peer.DeviceId);
 
 		var kept = MachineBook.Without(m_peers, peer.Fingerprint);
 		try
 		{
 			m_store.SavePeers(kept);
 			m_peers = [.. kept];
-			m_presence.Remove(peer.DeviceId);
 		}
 		catch (MachineStoreException error)
 		{
 			// The machine has already lost its authority, so the state on screen is the truthful one even
 			// though it did not reach the disk. Saying so is better than letting it reappear at the next start.
 			m_peers = [.. kept];
-			m_presence.Remove(peer.DeviceId);
 			MessageBox.Show(
 				$"\u201c{peer.DisplayName}\u201d was forgotten, but the change could not be saved and it may come back when this machine restarts.\n\n{error.Message}",
 				"Copilot Satelite",
@@ -176,12 +199,17 @@ internal sealed class TrayShell : IDisposable
 		}
 	}
 
-	private void Remember(PairedPeer added)	{
+	private void Remember(PairedPeer added)
+	{
 		var kept = MachineBook.With(m_peers, added);
 		try
 		{
 			m_store.SavePeers(kept);
 			m_peers = [.. kept];
+
+			// Trusting the machine only after it is written down means a pairing that cannot be saved does not
+			// leave a machine connected that will have been forgotten by the next start.
+			m_bridge.Pair(added);
 		}
 		catch (MachineStoreException error)
 		{

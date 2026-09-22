@@ -4,3 +4,4 @@
 .spike-state/
 spike/extension/config.json
 *.user
+artifacts/
