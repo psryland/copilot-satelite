@@ -202,6 +202,52 @@ retrying will change its mind.
 Forgetting a machine withdraws what was shared with it before dropping the machine itself, so
 there is never a moment where it is no longer listed but its work is still authorized.
 
+## Running the bridge
+
+The tray application is what runs the bridge. It keeps three things going independently: it
+answers sessions on this machine, it listens for the other machine, and it dials the other
+machine. They are separate so that one failing does not stop the others — a machine with no
+network still serves its own sessions, and a machine that cannot be dialled can still dial.
+
+The listening port is opened only once at least one machine is paired. An application that has
+never paired is not reachable at all, which is a smaller thing to explain to a firewall and a
+smaller thing to get wrong.
+
+Only the machine with the lower identifier dials; the other waits. Both ends work this out from
+the same two identifiers, so they cannot both wait and cannot both dial. It also means only one
+machine is connected at a time even when several are paired, which matches a desktop and a laptop
+and is a stated limit rather than an oversight.
+
+Forgetting a machine drops its connection there and then. Withdrawing trust only decides the next
+handshake, so a machine that is already connected would otherwise keep talking until it chose to
+hang up.
+
+A machine is trusted only once its pairing has been written to disk. Trusting it first would
+allow a failed save to leave a machine connected now that will be a stranger after a restart.
+
+## Installing
+
+The application installs itself; there is no separate installer. Everything it writes is in the
+user's own profile, so nothing is elevated and nothing is shared with other accounts.
+
+An installation records the files it wrote. Removal takes away exactly those and nothing else,
+because the alternative — deleting the folder — takes away whatever else the user put there.
+
+The installation folder and the data folder are deliberately separate. Replacing the application
+must never pick through identity, paired machines, or undelivered messages, and the easiest way
+to guarantee that is for the update to have no reason to look at them.
+
+An update keeps the version it replaced, so an update that will not run can be undone. One step
+back is kept, not a history; the purpose is to recover from a bad update, not to browse versions.
+
+Removal asks separately about the user's state, and defaults to keeping it. The paired machines
+are the user's, not the installation's, and re-pairing needs the other machine and a person at
+it.
+
+Removing an installation that is already gone is not an error. That is exactly what a user does
+when a previous attempt failed part way, and it still has to reach the startup entry and the
+data folder.
+
 ## What is still unproven
 
 Everything above is covered by tests on one machine over loopback. Real LAN transport, a network
@@ -217,3 +263,11 @@ Pairing is exercised over real TLS between two identities, but both ends are on 
 multicast announcements cross this particular network, that the two people see the same code on
 two screens, and that a machine found by announcement can afterwards be reached by the hostname it
 gave, are the parts of adding a machine that only two machines can settle.
+
+Installing is exercised end to end against the real packaged application, but into a temporary
+folder with a stand-in for the registry. That the installed copy runs on a machine which has
+never had .NET on it, and what Windows SmartScreen actually does to an unsigned application on a
+machine that has not seen it before, are not established here.
+
+The install, update and removal questions themselves are windows the user answers, and no test
+clicks them. What each answer then does is covered; that the right question is asked is not.

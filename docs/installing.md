@@ -1,0 +1,121 @@
+# Installing Copilot Satelite
+
+Copilot Satelite installs into your own user profile. There is nothing to elevate, nothing is
+shared with other accounts on the machine, and nothing is written outside two folders and one
+registry value. The download is also the installer: it is the same application either way.
+
+Install it on **both** machines. They are identical; neither is a server.
+
+## Installing
+
+1. Build the package, or take one that was built earlier:
+
+   ```powershell
+   dotnet script tools/Publish.csx
+   ```
+
+   This writes `artifacts/CopilotSatelite-win-x64.zip`. It is self-contained, so .NET does not
+   need to be installed on the machine that runs it.
+
+2. Unpack the zip somewhere temporary and run:
+
+   ```powershell
+   .\CopilotSatelite.exe --install
+   ```
+
+3. Answer the two questions: whether to install, and whether to start at sign-in.
+
+The application is copied to `%LOCALAPPDATA%\Programs\CopilotSatelite`, and you can delete the
+folder you unpacked afterwards.
+
+### Windows will warn you
+
+This build is not signed. The first time you run it, Windows SmartScreen says the publisher is
+unknown and offers only a **Don't run** button; **More info** reveals **Run anyway**. That
+warning is accurate — nothing about this application proves who built it. Signing it needs a
+code-signing certificate, which is a purchase, not a code change.
+
+## Starting it at sign-in
+
+Choosing yes during installation adds one value named `CopilotSatelite` under
+`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. Removing the application
+removes that value. You can also turn it off yourself in **Settings → Apps → Startup**, which the
+application will not fight with.
+
+An update keeps whatever you chose; it does not ask again and does not turn itself on.
+
+## Updating
+
+Run `--install` from a newer unpacked copy. It replaces the installed files and keeps the version
+it replaced, so an update that turns out not to work can be undone:
+
+```powershell
+%LOCALAPPDATA%\Programs\CopilotSatelite\CopilotSatelite.exe --rollback
+```
+
+Only the immediately previous version is kept — one step back, not a history.
+
+This machine's identity and the machines it has paired with live in a separate folder,
+`%LOCALAPPDATA%\CopilotSatelite`, which an update never touches. Pairing survives updates.
+
+## Removing it
+
+```powershell
+%LOCALAPPDATA%\Programs\CopilotSatelite\CopilotSatelite.exe --uninstall
+```
+
+Quit the application from the notification area first; Windows will not let a running program
+delete itself, and you will be told so rather than left with a half-removed installation.
+
+Removal takes away exactly the files the installation recorded writing, then the startup value.
+Anything else you put in the folder is left alone.
+
+You are asked separately whether to remove this machine's identity and its paired machines. The
+default is to keep them, so a later installation carries on where this one left off. Choosing to
+remove them means every machine must be paired again, and the other machines will refuse this one
+until you forget it there too.
+
+## What the two folders are for
+
+| Folder | Contents | Survives an update | Survives removal |
+| --- | --- | --- | --- |
+| `%LOCALAPPDATA%\Programs\CopilotSatelite` | The application and the session extension | Replaced | No |
+| `%LOCALAPPDATA%\CopilotSatelite` | Identity, paired machines, undelivered messages | Untouched | Only if you ask |
+
+They are deliberately separate, so replacing the application can never pick through your state.
+
+## Requirements
+
+- Windows, 64-bit. The package is self-contained, so no .NET installation is needed.
+- Both machines on the same network, able to reach each other on TCP port **47611** and to see
+  each other's multicast on **239.7.61.12:47612**.
+- The Copilot desktop application, for the sessions the bridge connects.
+- Node.js, for the session extension.
+
+## When something does not work
+
+**The other machine never appears when adding one.** Discovery is multicast, which many networks
+drop between wireless clients and does not cross subnets at all. Check both machines are on the
+same network — a guest network, a VPN, or "client isolation" on a wireless access point will each
+prevent it. Both applications must be running and showing the add-a-machine window.
+
+**They find each other but will not pair.** The two machines must show the same words. If they do
+not, something answered that should not have, and you should not continue.
+
+**Paired, but nothing connects.** Only the machine with the lower identifier dials; the other
+waits. If the waiting machine cannot be reached on port 47611 the pair never meets. Windows
+Firewall prompts for permission the first time the application listens — if that prompt was
+dismissed, allow `CopilotSatelite.exe` for private networks in **Windows Defender Firewall →
+Allow an app**.
+
+**Nothing is listening on 47611.** That is correct until at least one machine is paired. An
+application that has never paired is not reachable at all.
+
+**An update will not install.** The application is running. Quit it from the notification area
+first.
+
+**An update installed but misbehaves.** Use `--rollback`.
+
+**A session will not connect to the bridge.** The extension talks to the application over a named
+pipe belonging to your Windows account, so both must run as the same user. The application must
+be running before the session starts.
