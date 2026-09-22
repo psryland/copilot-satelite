@@ -68,7 +68,7 @@ described under "Load the extension only into the chosen sessions", using `role:
 | Task/reply/follow-up, busy/idle, local interleaving | Full. Background delivery and origin correlation are app behavior, not transport behavior. |
 | Questions/forms, plan/tool approval, concurrent decisions, stale mirror | Full. The two-UI race is between two app sessions, so one PC with two windows is sufficient. |
 | Lifecycle | Full for reload/clear/replace/unload; app exit is only testable for both sessions at once. |
-| Disconnect/reconnect | Partial. Bridge stop/restart is covered; network partition, peer unreachable, and asymmetric loss are not. |
+| Disconnect/reconnect | Mostly covered. Bridge stop/restart, peer-unreachable, queued redelivery, and generation fencing are all reproducible on loopback; only real network partition and asymmetric loss are not. |
 | Pairing and discovery | Not covered. Fingerprint verification over a real untrusted channel and non-loopback TLS remain unproven. |
 
 Record rehearsal results as a separate matrix marked single-PC, and do not mark a two-PC-only row as passing from it.
@@ -136,12 +136,14 @@ Run `npm ci` in the destination directory, and create its `config.json` from `co
 
 Use `proxy` on the desktop and `worker` on the laptop; neither binary has a permanent machine role.
 Use `(Get-Command node).Source` for the MCP child executable.
-The expected ID is the SDK session ID, **not** the app's project-session ID.
-If unknown, first use `discover` as the expected ID and reload: the extension deliberately fails before connecting to the bridge,
-and its local failure log identifies its actual owning SDK session. Copy that ID into config and reload again.
+The expected ID is the SDK session ID. In the observed app build this is the **same** value as the app's project-session ID,
+so use that first. If it is unknown or a future build diverges, use `discover` as the expected ID and reload: the extension
+deliberately fails before connecting to the bridge, and its local failure log identifies its actual owning SDK session.
 Do not infer it from a sidebar name or select an arbitrary different session.
 
 Run `extensions_reload`, then inspect the extension with `extensions_manage`.
+Treat `inspect` as the only authority on load success: a reload summary has been observed reporting a failed extension as
+"ready", while `inspect` correctly showed `Status: failed` with the refusal line.
 This uses the installed Copilot SDK resolver; running `node extension.mjs` outside Copilot is not a supported substitute.
 Revalidate the SDK declarations and actual app/CLI versions on both machines.
 
@@ -170,7 +172,7 @@ Never use mouse/keyboard automation or SDK-created replacement agents to make a 
 | Questions/forms | A genuinely pending choice/free-text/form request can be answered from either UI. URL authentication stays local. |
 | Plan/tool approval | Native UI remains available; either UI can resolve the same real pending request. The spike supports approve-once/deny for tool permissions, not persistent policy changes. |
 | Concurrent decisions | Race conflicting answers. The worker runtime accepts one; the other is rejected as no longer pending. No second execution or broader permission grant. |
-| Stale mirror | Resolve natively while the proxy form is open. Its actual proxy form is cancelled through the supported pending-elicitation API, or the gate fails. |
+| Stale mirror | Resolve natively while the proxy form is open. The decision must be invalidated: no second decision may be emitted and no conflicting answer accepted. Cancelling the proxy form through the pending-elicitation API is the preferred outcome, but it needs a local request ID that is only learnable by observing the event; when that is unavailable the form may remain on screen and must be inert. |
 | Disconnect/reconnect | Stop/restart a bridge before receipt, after receipt, during SDK admission, and around decision/reply acknowledgement. Inspect persistent IDs instead of assuming a retry was safe. |
 | Lifecycle | With separate consent, reload/clear/replace/unload the test session or exit its app. No old message enters a new context. Missed ephemeral requests are explicitly investigated. |
 
