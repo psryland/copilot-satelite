@@ -77,6 +77,10 @@ until you forget it there too.
 
 ## Sharing a session
 
+A Copilot session connects to the application by itself, as soon as it starts, provided the
+application was already running. There is nothing to register: any session started since the
+application did is available to share.
+
 Once both machines are paired, right-click the tray icon and choose **Share a session…**. Pick a
 connected session, pick the machine, and give it a name — the name is what you will see on the
 other machine, so make it one you will recognise.

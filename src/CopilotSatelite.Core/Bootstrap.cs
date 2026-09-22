@@ -18,6 +18,14 @@ public sealed class BootstrapException(EBootstrapFailure reason, string message)
 	public EBootstrapFailure Reason { get; } = reason;
 }
 
+// What a connection says first: either the token it already holds, or the session it is enrolling as.
+//
+// A session that has just started has no token, because only the session knows which session it is and the
+// bridge has nothing to write a token into. Enrolling is safe because it grants nothing on its own: the pipe
+// already admits only this Windows account, and nothing can reach an enrolled session until the user offers
+// it to a machine from the tray.
+public sealed record SessionHello(string? Token, SessionRef? Session);
+
 // A token minted for exactly one session, to be written into that session's extension configuration and
 // presented once when it connects.
 public sealed record BootstrapToken(string Secret, SessionRef Session, DateTime ExpiresUtc);
@@ -63,6 +71,27 @@ public sealed class BootstrapRegistry
 			m_tokens[issued.Secret] = issued;
 			m_current[session.SessionId] = session;
 			return issued;
+		}
+	}
+
+	// Establishes which session a connection is when it has no token to present, which is every session the
+	// first time it connects: only the session knows its own identifiers, so the bridge cannot have written
+	// them anywhere in advance.
+	//
+	// This authenticates nothing beyond the pipe's own restriction to this Windows account, and deliberately
+	// does not need to. An enrolled session can be offered to a machine and can be seen in the tray; it cannot
+	// be reached by anything until the user offers it, and that offer is the decision that grants access.
+	public ConnectionIdentity Enrol(SessionRef session)
+	{
+		if (!session.IsValid)
+			throw new ProtocolException("A session must name a valid generation to enrol.");
+
+		lock (m_lock)
+		{
+			// Enrolling makes this the current generation, which retires any token held by the generation it
+			// replaces. A reloaded session must not be reachable through the extension it reloaded away from.
+			m_current[session.SessionId] = session;
+			return new ConnectionIdentity(session, m_clock.GetUtcNow().UtcDateTime);
 		}
 	}
 

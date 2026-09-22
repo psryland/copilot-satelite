@@ -2,6 +2,7 @@ using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 
 namespace CopilotSatelite.Core;
 
@@ -32,10 +33,21 @@ public sealed class LocalConnection(Stream stream, StreamReader reader, Connecti
 		await m_writer.WriteLineAsync(Control.Serialize(frame).AsMemory(), cancel).ConfigureAwait(false);
 	}
 
+	// A session that has already gone leaves a pipe that cannot be written to, and the writer flushes as it is
+	// disposed. Shutting down is not the moment to discover that, so a peer that left first is not an error:
+	// there is nothing left to deliver to it and nothing a caller could do about it.
 	public void Dispose()
 	{
 		m_reader.Dispose();
-		m_writer.Dispose();
+
+		try
+		{
+			m_writer.Dispose();
+		}
+		catch (Exception error) when (error is ObjectDisposedException or IOException)
+		{
+		}
+
 		m_stream.Dispose();
 	}
 }
@@ -76,8 +88,8 @@ public sealed class LocalEndpoint(string pipe_name, BootstrapRegistry registry)
 			CurrentUserOnly());
 	}
 
-	// Accepting completes only once the connection has proved which session it is. A connection that fails
-	// bootstrap is closed rather than being left open in an unidentified state.
+	// Accepting completes only once the connection has said which session it is. A connection that says nothing
+	// intelligible is closed rather than being left open in an unidentified state.
 	public async Task<LocalConnection> AcceptAsync(NamedPipeServerStream pipe, CancellationToken cancel)
 	{
 		await pipe.WaitForConnectionAsync(cancel).ConfigureAwait(false);
@@ -85,12 +97,11 @@ public sealed class LocalEndpoint(string pipe_name, BootstrapRegistry registry)
 		var reader = new StreamReader(pipe, Encoding.UTF8, false, 1024, leaveOpen: true);
 		try
 		{
-			var secret = await reader.ReadLineAsync(cancel).ConfigureAwait(false);
-			var identity = m_registry.Redeem(secret?.Trim());
+			var identity = Establish(await reader.ReadLineAsync(cancel).ConfigureAwait(false));
 			var connection = new LocalConnection(pipe, reader, identity);
 
-			// The token just presented is spent. Handing over the next one before anything else is sent means a
-			// session that loses the pipe can always prove itself again without a human re-registering it.
+			// Whatever was just presented is spent. Handing over the next token before anything else is sent
+			// means a session that loses the pipe can prove itself again without enrolling from scratch.
 			var renewal = m_registry.Renew(identity);
 			await connection.SendAsync(
 				Control.Frame(EControlKind.Welcome, Ids.New(), new WelcomeNotice(renewal.Secret, renewal.ExpiresUtc)),
@@ -103,6 +114,38 @@ public sealed class LocalEndpoint(string pipe_name, BootstrapRegistry registry)
 			reader.Dispose();
 			pipe.Dispose();
 			throw;
+		}
+	}
+
+	// Works out which session a connection is from what it said first. A session reconnecting presents the
+	// token it was given; a session connecting for the first time has none and names itself instead.
+	private ConnectionIdentity Establish(string? line)
+	{
+		var hello = Read(line);
+		if (hello.Token is not null)
+			return m_registry.Redeem(hello.Token.Trim());
+
+		if (hello.Session is not null)
+			return m_registry.Enrol(hello.Session);
+
+		throw new BootstrapException(EBootstrapFailure.UnknownToken, "This connection presented neither a bootstrap token nor a session to enrol.");
+	}
+
+	private static SessionHello Read(string? line)
+	{
+		if (string.IsNullOrWhiteSpace(line))
+			throw new BootstrapException(EBootstrapFailure.UnknownToken, "This connection said nothing when it opened.");
+
+		try
+		{
+			return JsonSerializer.Deserialize<SessionHello>(line, Protocol.Json)
+				?? throw new BootstrapException(EBootstrapFailure.UnknownToken, "This connection opened with an empty greeting.");
+		}
+		catch (JsonException)
+		{
+			// Reported as an unrecognised greeting rather than a malformed message, because at this point
+			// nothing is known about who sent it and it has earned no right to a detailed answer.
+			throw new BootstrapException(EBootstrapFailure.UnknownToken, "This connection opened with something that is not a greeting.");
 		}
 	}
 }

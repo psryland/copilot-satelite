@@ -53,7 +53,7 @@ public sealed class SharingTests : IDisposable
 		await client.ConnectAsync(m_cancel.Token);
 
 		var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
-		await writer.WriteLineAsync(token.Secret);
+		await writer.WriteLineAsync(Make.Hello(token.Secret));
 
 		Assert.True(await Until(() => service.Sessions.Contains(session)), "The session never appeared as connected.");
 		return session;

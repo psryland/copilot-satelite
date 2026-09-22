@@ -14,9 +14,9 @@ Authority always comes from the connection and from a recorded grant. It never c
 identifier inside a message or a tool argument, because either can be supplied by whatever is on
 the other end of the pipe.
 
-A session proves it is itself by redeeming a single-use bootstrap token over the local named
-pipe, which is restricted to the current user. The connection then carries that identity, and
-every envelope it submits must name it as an endpoint.
+A session proves it is itself when its connection opens, over the local named pipe, which is
+restricted to the current user. The connection then carries that identity, and every envelope it
+submits must name it as an endpoint.
 
 Sharing is two-sided and explicit:
 
@@ -104,22 +104,52 @@ loop treats that disposal as the intended stop rather than a fault.
 
 ## Sessions
 
-A session reaches its bridge over a per-user named pipe. The pipe's ACL proves only that the
-connection comes from this account; the single-use bootstrap token presented on connect is what
-proves *which* session it is. Because identity is established once, at bootstrap, a session never
-states its own identity afterwards, and the bridge stamps the source on everything it sends. A
-session identifier carried in a frame is only ever a claim, so impersonating another session is
-not something the protocol allows to be attempted.
+A session reaches its bridge over a per-user named pipe. The first line it writes says either
+which session it is, or a token it already holds. Because identity is established once, when the
+connection opens, a session never states its own identity afterwards, and the bridge stamps the
+source on everything it sends. A session identifier carried in a frame is only ever a claim, so
+impersonating another session is not something the protocol allows to be attempted.
 
-The token in a session's configuration file is spent by the connection that uses it. The bridge
-therefore greets every accepted connection with a fresh single-use renewal token, over the
-connection whose identity it has already proved. The renewal is held only in memory: writing it
-down would recreate exactly the replayable credential that single-use tokens removed. A renewal
-cannot resurrect a generation that has since been replaced, or an extension belonging to a
-reloaded session could reclaim it.
+### Why a new session names itself instead of presenting a token
 
-The consequence is deliberate: a dropped pipe is recoverable, but a session whose extension
-process dies has nothing left to prove itself with and must be re-added by a human.
+Only a session knows which session it is. It comes into existence when Copilot starts it, and the
+bridge learns of it no earlier, so there is nowhere the bridge could have written a token for it
+in advance. Registration therefore has to be started by the session, and a session that has just
+started enrols by naming its identifier and a generation identifier that is fresh for that run.
+
+Enrolling authenticates nothing beyond the pipe's own restriction to this Windows account, and
+deliberately does not need to. It grants no reach: an enrolled session appears in the tray and can
+be offered to a paired machine, but nothing can send it work until a human offers it. That offer
+is the decision that grants access, and it is the gate this design relies on. A token would not
+have added anything against a process already running as this user, because such a process could
+equally read whatever file the token was written into.
+
+Enrolling makes the named generation the current one, which retires any token still held by the
+generation it replaces. A session that reloads is therefore not reachable through the extension it
+reloaded away from.
+
+### Renewal
+
+A token is spent by the connection that uses it. The bridge therefore greets every accepted
+connection with a fresh single-use renewal token, over the connection whose identity it has
+already proved. The renewal is held only in memory: writing it down would recreate exactly the
+replayable credential that single-use tokens removed. A renewal cannot resurrect a generation that
+has since been replaced, or an extension belonging to a reloaded session could reclaim it.
+
+A reconnecting session presents its renewal when it has one, because that is cheaper for the
+bridge to check. When it has none, or the bridge refuses it — which is what a restarted bridge
+does, having forgotten every renewal it issued — the session simply enrols again. Losing the
+bridge is therefore never final, and restarting the tray application does not strand the sessions
+that were connected to it.
+
+### Roles
+
+A session is either the worker, which receives tasks, or the proxy, which sends them. It cannot be
+both, because the two disagree about which messages the session may act on.
+
+Which one it is cannot be known when the session starts, so it starts as neither and refuses
+everything. Being offered to a machine makes it the worker; binding to another machine's offer
+makes it the proxy. Whichever happens first fixes it, and the other is then refused.
 
 ## Reconnecting
 
@@ -128,10 +158,10 @@ Work produced while the bridge is away stays in a bounded in-memory outbox and i
 replacement attaches; a full outbox refuses the *new* item, keeping the oldest, which is the one
 the other machine is already waiting on.
 
-A bridge that is merely restarting is retried with the same renewal, because only an attempt that
-actually reaches the bridge spends one. A connection that is closed before it is greeted has no
-renewal of its own, so the session stops rather than looping on a credential that can only be
-refused.
+Every failed attempt falls back to enrolling. A bridge that restarted has forgotten the renewal
+and would refuse it, and there is no way to tell that apart from a bridge that is merely not
+listening yet, so the session stops guessing and names itself instead. It gives up only after the
+retries are exhausted, which means the tray application is not running at all.
 
 ## Exporting progress
 

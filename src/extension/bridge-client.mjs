@@ -47,9 +47,10 @@ export class BridgeClient
 		socket.on("error", error => this.Closed(error));
 	}
 
-	// Connects and presents the single-use bootstrap token. The token proves which session this is; the pipe's
-	// ACL only proves the connection comes from this account.
-	static Connect(pipe_name, token)
+	// Connects and says which session this is: the token from a previous connection if there is one, otherwise
+	// the session's own identifiers. The pipe's ACL is what proves the connection comes from this account;
+	// naming a session grants nothing until the user offers that session to a machine.
+	static Connect(pipe_name, hello)
 	{
 		return new Promise((resolve, reject) =>
 		{
@@ -58,7 +59,7 @@ export class BridgeClient
 			socket.once("connect", () =>
 			{
 				socket.removeListener("error", reject);
-				socket.write(`${token}\n`);
+				socket.write(`${JSON.stringify(hello)}\n`);
 				resolve(new BridgeClient(socket));
 			});
 		});
