@@ -1,6 +1,7 @@
 import { joinSession } from "@github/copilot-sdk/extension";
 import { randomUUID } from "node:crypto";
 import { userInfo } from "node:os";
+import { Identify } from "./identity.mjs";
 import { BridgeLink } from "./link.mjs";
 import { SessionRuntime } from "./runtime.mjs";
 import { Tools } from "./tools.mjs";
@@ -14,20 +15,28 @@ const identity = {
 };
 
 let session;
+let host_session_id;
 let runtime;
 let bridge;
 
 // The handlers run before the session is known to be the connected one, so each checks rather than assuming
 // the surrounding wiring got there first.
+// Refusing with an explanation the human will actually see, rather than throwing: the host reports a thrown
+// error as an unexplained failure, and the reason a tool would not run is the only useful part of it.
+function Refuse(reason)
+{
+	return { resultType: "failure", textResultForLlm: reason };
+}
+
 const tools = Tools.map(tool => ({
 	...tool,
 	handler: async (args, invocation) =>
 	{
 		if (!runtime)
-			throw new Error("This session is not connected to the Satelite bridge. Start the Satelite tray application.");
+			return Refuse("This session is not connected to the Satelite bridge. Start the Satelite tray application, then reload the session.");
 
-		if (invocation.sessionId !== identity.session.session_id)
-			throw new Error("This extension only serves the session it connected as.");
+		if (invocation.sessionId !== host_session_id)
+			return Refuse("This extension only serves the session it connected as.");
 
 		switch (tool.name)
 		{
@@ -40,7 +49,7 @@ const tools = Tools.map(tool => ({
 			{
 				const status = await bridge.Request("status", {});
 				if (!status.device_id)
-					throw new Error("This machine is not paired with another one yet, so there is nobody to share with.");
+					return Refuse("This machine is not paired with another one yet, so there is nobody to share with.");
 
 				// Sharing is what lets another machine send work here, so it is the human's decision and not
 				// something the model can arrange on its own.
@@ -60,7 +69,7 @@ const tools = Tools.map(tool => ({
 			case "satelite_send":
 			{
 				if (!runtime.Bound)
-					throw new Error("This session is not connected to a session on the other machine yet.");
+					return Refuse("This session is not connected to a session on the other machine yet.");
 
 				await runtime.Send("task", null, { prompt: args.prompt });
 				return { resultType: "success", textResultForLlm: "Sent. The other session accepting it is not the same as it being done." };
@@ -74,7 +83,8 @@ const tools = Tools.map(tool => ({
 }));
 
 session = await joinSession({ tools });
-identity.session.session_id = session.sessionId;
+host_session_id = session.sessionId;
+identity.session.session_id = Identify(host_session_id);
 
 const link = new BridgeLink(identity);
 
