@@ -278,7 +278,7 @@ public class TrayMenuTests
 			],
 		};
 
-		var rows = TrayMenu.Build(state).Where(i => i.Kind == ETrayItemKind.SharedSession).Select(i => i.ShareId).ToArray();
+		var rows = TrayMenu.Build(state).Where(i => i.Kind == ETrayItemKind.SharedSession).Select(i => i.ShareId ?? "").ToArray();
 		Assert.Equal(["share-1", "share-2"], rows);
 	}
 

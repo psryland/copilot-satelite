@@ -90,14 +90,20 @@ doing through it stops immediately.
 
 Forgetting a machine also stops everything shared with it.
 
-## What the two folders are for
+## What the three folders are for
 
 | Folder | Contents | Survives an update | Survives removal |
 | --- | --- | --- | --- |
-| `%LOCALAPPDATA%\Programs\CopilotSatelite` | The application and the session extension | Replaced | No |
+| `%LOCALAPPDATA%\Programs\CopilotSatelite` | The application, and the copy of the extension it installs from | Replaced | No |
+| `%USERPROFILE%\.copilot\extensions\copilot-satelite` | The session extension Copilot loads | Replaced | No |
 | `%LOCALAPPDATA%\CopilotSatelite` | Identity, paired machines, undelivered messages | Untouched | Only if you ask |
 
-They are deliberately separate, so replacing the application can never pick through your state.
+The first two are separate because Copilot only looks for extensions in its own folder, so a copy
+has to go there; installing puts it there for you, and removing takes it away again. Your state is
+kept apart from both, so replacing the application can never pick through it.
+
+Only the files the installation put in the extensions folder are removed, so anything else you
+keep there is left alone.
 
 ## Requirements
 
@@ -105,7 +111,8 @@ They are deliberately separate, so replacing the application can never pick thro
 - Both machines on the same network, able to reach each other on TCP port **47611** and to see
   each other's multicast on **239.7.61.12:47612**.
 - The Copilot desktop application, for the sessions the bridge connects.
-- Node.js, for the session extension.
+- Node.js, for the session extension. The extension has no third-party dependencies, so there is
+  nothing to install for it.
 
 ## When something does not work
 
@@ -134,3 +141,8 @@ first.
 **A session will not connect to the bridge.** The extension talks to the application over a named
 pipe belonging to your Windows account, so both must run as the same user. The application must
 be running before the session starts.
+
+**Copilot does not seem to have the extension at all.** It is installed into
+`%USERPROFILE%\.copilot\extensions\copilot-satelite`, and Copilot only looks there when a session
+starts — a session already running when you installed will not pick it up. Start a new session.
+If the folder is empty, the installation did not complete; install again.

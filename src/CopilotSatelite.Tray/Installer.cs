@@ -25,6 +25,7 @@ internal static class Installer
 	public static void Install()
 	{
 		var target = Setup.DefaultTarget();
+		var extensions = Setup.DefaultExtensionTarget();
 		var startup = new RegistryStartupEntry();
 
 		// Installing from the installation folder would copy the application over itself, which cannot succeed
@@ -38,8 +39,8 @@ internal static class Installer
 		var existing = Safely(() => Setup.Read(target));
 		var upgrading = existing is not null;
 		var question = upgrading
-			? $"Update Copilot Satelite from version {existing!.Version} to {Version}?\n\nIt will be installed for you only, in:\n{target}"
-			: $"Install Copilot Satelite {Version}?\n\nIt will be installed for you only, in:\n{target}\n\nWindows may warn that the publisher is unknown, because this application is not signed.";
+			? $"Update Copilot Satelite from version {existing!.Version} to {Version}?\n\nIt will be installed for you only, in:\n{target}\n\nThe session extension will be installed in:\n{extensions}"
+			: $"Install Copilot Satelite {Version}?\n\nIt will be installed for you only, in:\n{target}\n\nThe session extension will be installed in:\n{extensions}\n\nWindows may warn that the publisher is unknown, because this application is not signed.";
 
 		if (MessageBox.Show(question, Title, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
 			return;
@@ -52,7 +53,7 @@ internal static class Installer
 
 		try
 		{
-			Setup.Install(Here, target, Version, startup, with_windows);
+			Setup.Install(Here, target, Version, startup, with_windows, extensions);
 		}
 		catch (SetupException error)
 		{
@@ -61,7 +62,7 @@ internal static class Installer
 		}
 
 		var installed = Path.Combine(target, "CopilotSatelite.exe");
-		if (MessageBox.Show($"Copilot Satelite {Version} is installed.\n\nStart it now?", Title, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+		if (MessageBox.Show($"Copilot Satelite {Version} is installed, and Copilot sessions started from now on will find its extension.\n\nStart it now?", Title, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
 			Process.Start(new ProcessStartInfo(installed) { UseShellExecute = true });
 	}
 

@@ -1,20 +1,13 @@
 import { joinSession } from "@github/copilot-sdk/extension";
 import { readFile } from "node:fs/promises";
-import { z } from "zod";
+import { ReadConfig } from "./config.mjs";
 import { BridgeLink } from "./link.mjs";
 import { SessionRuntime } from "./runtime.mjs";
 import { Tools } from "./tools.mjs";
 
 // The bridge writes this file when it registers a session, and the token in it is good for one connection.
 // Without it the extension does nothing at all, so an unregistered session is never reachable.
-const config = z.object({
-	pipe_name: z.string().min(1),
-	bootstrap_token: z.string().min(1),
-	expected_session_id: z.string().min(1),
-	instance_id: z.string().min(1),
-	peer_device_id: z.string().min(1),
-	role: z.enum(["proxy", "worker"]),
-}).strict().parse(JSON.parse(await readFile(new URL("./config.json", import.meta.url), "utf8")));
+const config = ReadConfig(JSON.parse(await readFile(new URL("./config.json", import.meta.url), "utf8")));
 
 let session;
 let runtime;
