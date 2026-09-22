@@ -1,0 +1,13 @@
+{
+  "name": "copilot-satelite-spike",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check extension.mjs && node --check runtime.mjs && node --check mcp-server.mjs && node --check bridge-client.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "zod": "4.6.5"
+  }
+}
