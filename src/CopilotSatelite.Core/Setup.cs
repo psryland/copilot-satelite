@@ -16,6 +16,13 @@ public sealed record InstallManifest
 	// Paths relative to the installation folder, so a manifest still describes the installation if it is moved.
 	public required IReadOnlyList<string> Files { get; init; }
 
+	// Where the session extension was placed, and what was placed there. It lives outside the installation
+	// folder because Copilot only looks for extensions in one place, so it is recorded separately rather than
+	// inferred: an installation that guessed where it had put something could remove the wrong folder.
+	public string ExtensionFolder { get; init; } = "";
+
+	public IReadOnlyList<string> ExtensionFiles { get; init; } = [];
+
 	public required bool StartsWithWindows { get; init; }
 }
 
@@ -72,6 +79,13 @@ public static class Setup
 	public const string ManifestName = "installed.json";
 	public const string PreviousFolder = ".previous";
 
+	// Where the retained copy keeps the previous version's extension, within the retained copy itself.
+	public const string RetainedExtension = ".extension";
+
+	// The folder within the payload holding the session extension, and the name it is installed under.
+	public const string ExtensionFolder = "extension";
+	public const string ExtensionName = "copilot-satelite";
+
 	// Where an installation goes. Programs rather than the application data folder, because this is a program,
 	// and keeping it apart from the identity and history means an upgrade never has to pick through user state.
 	public static string DefaultTarget()
@@ -80,6 +94,17 @@ public static class Setup
 			Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
 			"Programs",
 			"CopilotSatelite");
+	}
+
+	// Where the session extension goes. Copilot discovers extensions by scanning its own configuration folder,
+	// so this is the one location that works; installing the extension anywhere else would install nothing.
+	public static string DefaultExtensionTarget()
+	{
+		return Path.Combine(
+			Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+			".copilot",
+			"extensions",
+			ExtensionName);
 	}
 
 	public static InstallManifest? Read(string target)
@@ -102,7 +127,7 @@ public static class Setup
 
 	// Installs or upgrades. The version being replaced is kept aside first, so an upgrade that produces an
 	// application which will not start can be undone without the original download.
-	public static InstallManifest Install(string source, string target, string version, IStartupEntry startup, bool start_with_windows)
+	public static InstallManifest Install(string source, string target, string version, IStartupEntry startup, bool start_with_windows, string? extension_target = null)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(source);
 		ArgumentException.ThrowIfNullOrWhiteSpace(target);
@@ -117,6 +142,7 @@ public static class Setup
 			Retain(target, existing);
 
 		var files = new List<string>();
+		var extension_files = new List<string>();
 		try
 		{
 			foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
@@ -126,6 +152,28 @@ public static class Setup
 				Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
 				File.Copy(file, destination, overwrite: true);
 				files.Add(relative);
+			}
+
+			// Copilot reads the extension from its own folder, not from wherever the application happens to be
+			// installed, so a copy is placed there. A previous copy is cleared first, because a file the new
+			// version no longer has would otherwise be loaded alongside the files that replaced it.
+			if (extension_target is not null)
+			{
+				var payload = Path.Combine(source, ExtensionFolder);
+				if (!Directory.Exists(payload))
+					throw new SetupException($"This download has no session extension in it, so there is nothing for Copilot to load. Expected it at {payload}.");
+
+				if (Directory.Exists(extension_target))
+					Directory.Delete(extension_target, recursive: true);
+
+				foreach (var file in Directory.EnumerateFiles(payload, "*", SearchOption.AllDirectories))
+				{
+					var relative = Path.GetRelativePath(payload, file);
+					var destination = Path.Combine(extension_target, relative);
+					Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+					File.Copy(file, destination, overwrite: true);
+					extension_files.Add(relative);
+				}
 			}
 		}
 		catch (IOException error)
@@ -142,6 +190,8 @@ public static class Setup
 			Version = version,
 			InstalledUtc = DateTime.UtcNow,
 			Files = files,
+			ExtensionFolder = extension_target ?? "",
+			ExtensionFiles = extension_files,
 			StartsWithWindows = start_with_windows,
 		};
 
@@ -177,6 +227,19 @@ public static class Setup
 		}
 
 		File.WriteAllText(Path.Combine(kept, ManifestName), JsonSerializer.Serialize(existing, Protocol.Json));
+
+		// The extension is kept aside too. Without it, going back would restore an application whose extension
+		// is still the one from the version being undone, which is not the version being restored.
+		foreach (var relative in existing.ExtensionFiles)
+		{
+			var from = Path.Combine(existing.ExtensionFolder, relative);
+			if (!File.Exists(from))
+				continue;
+
+			var to = Path.Combine(kept, RetainedExtension, relative);
+			Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+			File.Copy(from, to, overwrite: true);
+		}
 	}
 
 	// Puts back the version the last upgrade replaced. The files the failed version added are removed first, or
@@ -195,7 +258,10 @@ public static class Setup
 
 		var current = Read(target);
 		if (current is not null)
+		{
 			Remove(target, current);
+			RemoveExtension(current);
+		}
 
 		foreach (var relative in previous.Files)
 		{
@@ -204,6 +270,19 @@ public static class Setup
 				continue;
 
 			var to = Path.Combine(target, relative);
+			Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+			File.Copy(from, to, overwrite: true);
+		}
+
+		// The extension goes back with the application it belongs to, so a session started after going back
+		// talks to the version that was restored rather than the one that was undone.
+		foreach (var relative in previous.ExtensionFiles)
+		{
+			var from = Path.Combine(kept, RetainedExtension, relative);
+			if (!File.Exists(from))
+				continue;
+
+			var to = Path.Combine(previous.ExtensionFolder, relative);
 			Directory.CreateDirectory(Path.GetDirectoryName(to)!);
 			File.Copy(from, to, overwrite: true);
 		}
@@ -253,6 +332,11 @@ public static class Setup
 
 			File.Delete(Path.Combine(target, ManifestName));
 			Prune(target);
+
+			// The extension is outside the installation folder, so nothing above reaches it. Leaving it would
+			// leave Copilot loading an extension whose bridge is gone, which fails on every session start.
+			if (manifest is not null)
+				RemoveExtension(manifest);
 		}
 
 		if (data_folder is not null && Directory.Exists(data_folder))
@@ -265,6 +349,23 @@ public static class Setup
 	{
 		foreach (var relative in manifest.Files)
 			File.Delete(Path.Combine(target, relative));
+	}
+
+	// Deletes exactly the extension files an installation claims, then the folder if nothing else is in it.
+	// A file the user added there is theirs, and an installation that swept the folder would take it too.
+	private static void RemoveExtension(InstallManifest manifest)
+	{
+		if (manifest.ExtensionFolder.Length == 0 || !Directory.Exists(manifest.ExtensionFolder))
+			return;
+
+		foreach (var relative in manifest.ExtensionFiles)
+		{
+			var path = Path.Combine(manifest.ExtensionFolder, relative);
+			if (File.Exists(path))
+				File.Delete(path);
+		}
+
+		Prune(manifest.ExtensionFolder);
 	}
 
 	// Removes the folders that are left behind empty, deepest first. A folder that still holds something the

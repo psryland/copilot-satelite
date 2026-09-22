@@ -217,6 +217,101 @@ public sealed class SetupTests : IDisposable
 		Assert.False(Directory.Exists(data));
 	}
 
+	// Copilot only loads extensions from its own folder. Everything below is about the copy that goes there,
+	// because an installation that put it anywhere else would install an extension that never runs.
+
+	[Fact]
+	public void An_installation_puts_the_extension_where_Copilot_will_find_it()
+	{
+		var target = NewFolder();
+		var extensions = Path.Combine(NewFolder(), "copilot-satelite");
+
+		var manifest = Setup.Install(Build("1.0"), target, "1.0", new FakeStartup(), start_with_windows: false, extensions);
+
+		Assert.Equal("1.0", File.ReadAllText(Path.Combine(extensions, "extension.mjs")));
+		Assert.Equal(["extension.mjs"], manifest.ExtensionFiles);
+		Assert.Equal(extensions, manifest.ExtensionFolder);
+	}
+
+	// A download with no extension in it cannot produce a working installation, so it is refused rather than
+	// installed into something that fails later, when the cause is much harder to see.
+	[Fact]
+	public void A_download_with_no_extension_in_it_is_refused()
+	{
+		var source = NewFolder();
+		File.WriteAllText(Path.Combine(source, "CopilotSatelite.exe"), "1.0");
+
+		var error = Assert.Throws<SetupException>(
+			() => Setup.Install(source, NewFolder(), "1.0", new FakeStartup(), start_with_windows: false, Path.Combine(NewFolder(), "copilot-satelite")));
+
+		Assert.Contains("session extension", error.Message);
+	}
+
+	// An extension file the new version no longer has would otherwise still be loaded, because Copilot reads
+	// whatever is in the folder rather than whatever the current version put there.
+	[Fact]
+	public void An_update_does_not_leave_the_previous_extension_alongside_the_new_one()
+	{
+		var target = NewFolder();
+		var extensions = Path.Combine(NewFolder(), "copilot-satelite");
+		Setup.Install(Build("1.0"), target, "1.0", new FakeStartup(), start_with_windows: false, extensions);
+		File.WriteAllText(Path.Combine(extensions, "dropped.mjs"), "from 1.0");
+
+		Setup.Install(Build("2.0"), target, "2.0", new FakeStartup(), start_with_windows: false, extensions);
+
+		Assert.Equal("2.0", File.ReadAllText(Path.Combine(extensions, "extension.mjs")));
+		Assert.False(File.Exists(Path.Combine(extensions, "dropped.mjs")));
+	}
+
+	// Going back to a version whose extension had been replaced must restore that extension too, or the
+	// restored application would be talking to the extension of the version that was undone.
+	[Fact]
+	public void Going_back_restores_the_extension_that_belongs_to_the_restored_version()
+	{
+		var target = NewFolder();
+		var extensions = Path.Combine(NewFolder(), "copilot-satelite");
+		var startup = new FakeStartup();
+
+		Setup.Install(Build("1.0"), target, "1.0", startup, start_with_windows: false, extensions);
+		Setup.Install(Build("2.0"), target, "2.0", startup, start_with_windows: false, extensions);
+		Assert.Equal("2.0", File.ReadAllText(Path.Combine(extensions, "extension.mjs")));
+
+		Setup.Rollback(target, startup);
+
+		Assert.Equal("1.0", File.ReadAllText(Path.Combine(extensions, "extension.mjs")));
+	}
+
+	// An extension left behind would be loaded by every session that starts afterwards, and would fail every
+	// time, because the application it talks to is gone.
+	[Fact]
+	public void Removing_the_application_removes_the_extension_as_well()
+	{
+		var target = NewFolder();
+		var extensions = Path.Combine(NewFolder(), "copilot-satelite");
+		var startup = new FakeStartup();
+		Setup.Install(Build("1.0"), target, "1.0", startup, start_with_windows: false, extensions);
+
+		Setup.Uninstall(target, startup);
+
+		Assert.False(Directory.Exists(extensions));
+	}
+
+	// The extension folder is Copilot's, not this installation's. Only what was put there is taken away.
+	[Fact]
+	public void Removal_leaves_alone_anything_else_in_the_extension_folder()
+	{
+		var target = NewFolder();
+		var extensions = Path.Combine(NewFolder(), "copilot-satelite");
+		var startup = new FakeStartup();
+		Setup.Install(Build("1.0"), target, "1.0", startup, start_with_windows: false, extensions);
+		File.WriteAllText(Path.Combine(extensions, "notes.txt"), "mine");
+
+		Setup.Uninstall(target, startup);
+
+		Assert.True(File.Exists(Path.Combine(extensions, "notes.txt")));
+		Assert.False(File.Exists(Path.Combine(extensions, "extension.mjs")));
+	}
+
 	public void Dispose()
 	{
 		foreach (var folder in m_folders.Where(Directory.Exists))

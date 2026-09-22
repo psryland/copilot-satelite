@@ -248,6 +248,28 @@ Removing an installation that is already gone is not an error. That is exactly w
 when a previous attempt failed part way, and it still has to reach the startup entry and the
 data folder.
 
+## Installing the extension where Copilot looks
+
+Copilot discovers extensions by scanning its own configuration folder, so a copy of the extension
+is placed there. The installation folder is not one of the places it scans, so an installation
+that only wrote there would install an extension that never loads.
+
+The copy is recorded in the installation record rather than inferred, and removal deletes exactly
+the files that record names. The extensions folder belongs to Copilot, not to this application,
+and something else kept there must survive this being removed.
+
+An update clears the copy before writing the new one. Copilot loads whatever is in the folder, so
+a file the new version no longer has would otherwise keep being loaded alongside the files that
+replaced it. Going back to a previous version restores its extension as well, because an
+application talking to the extension of the version that was undone is not the version restored.
+
+Removal takes the extension away. Leaving it would leave Copilot loading an extension whose bridge
+no longer exists, failing on every session that starts.
+
+The extension has no third-party dependencies. Only `@github/copilot-sdk` is resolved for it
+automatically, so anything else would have to be shipped alongside it; validating the one file the
+bridge writes is a small enough job to do directly, and doing so keeps the payload honest.
+
 ## Sharing a session
 
 A session is offered to one machine at a time, under a name the other end displays. Both
