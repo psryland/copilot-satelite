@@ -11,10 +11,19 @@
     <ApplicationIcon>..\..\icons\app.ico</ApplicationIcon>
     <AssemblyName>CopilotSatelite</AssemblyName>
     <RootNamespace>CopilotSatelite.Tray</RootNamespace>
+    <Version>0.5.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\CopilotSatelite.Core\CopilotSatelite.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      The session extension ships with the application. A session is pointed at the installed copy rather than
+      at a checkout, so the extension and the bridge it talks to are always the same version.
+    -->
+    <None Include="..\extension\*.mjs;..\extension\package.json" LinkBase="extension" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
