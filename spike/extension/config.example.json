@@ -1,0 +1,6 @@
+{
+  "state_directory": "C:\\path\\to\\private-spike-state",
+  "expected_session_id": "SDK-session-ID-not-app-project-session-ID",
+  "role": "proxy",
+  "node_executable": "C:\\Program Files\\nodejs\\node.exe"
+}
