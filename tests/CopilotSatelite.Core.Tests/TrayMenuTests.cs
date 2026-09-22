@@ -115,13 +115,24 @@ public class TrayMenuTests
 		Assert.Equal(TrayMenu.AddText, add.Text);
 	}
 
-	// The rows describe machines; acting on one is a separate concern and nothing yet happens when clicked.
+	// Headings and dividers say something; they are not things to click. A machine's row is, because it is how
+	// the user reaches what is known about that machine.
 	[Fact]
 	public void rows_that_only_describe_something_cannot_be_clicked()
 	{
 		var items = TrayMenu.Build(State("desktop", Peer("a1", "laptop")));
 
-		Assert.All(items.Where(i => i.Kind is ETrayItemKind.Heading or ETrayItemKind.Peer or ETrayItemKind.Separator), i => Assert.False(i.Enabled));
+		Assert.All(items.Where(i => i.Kind is ETrayItemKind.Heading or ETrayItemKind.Separator), i => Assert.False(i.Enabled));
+		Assert.True(Assert.Single(items, i => i.DeviceId == "a1").Enabled);
+	}
+
+	// The row shown when nothing has been added stands for no machine, so there is nothing for it to open.
+	[Fact]
+	public void the_row_that_stands_for_no_machine_cannot_be_clicked()
+	{
+		var items = TrayMenu.Build(State("desktop"));
+
+		Assert.False(Assert.Single(items, i => i.Text == TrayMenu.NoneText).Enabled);
 	}
 
 	[Theory]

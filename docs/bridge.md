@@ -164,6 +164,44 @@ Create one reader per stream and hand it on; never wrap a stream that another re
 reading. This has been the root cause of two separate defects — the local pipe handshake and the
 peer resume exchange — and it is invisible in tests that do not put a second frame in flight.
 
+## Adding a machine
+
+A machine is added by two people at once. Both open the add-a-machine window; whichever clicks
+first calls the other. Each screen shows a six-digit code and each person answers for their own
+machine. A single refusal settles the attempt, so the refusing side does not wait for an answer
+that a machine which has already hung up will never send.
+
+The code is derived from both certificates and both nonces, sorted so the two ends agree on the
+order, with the protocol version inside the hash. Each side feeds in the fingerprint its own TLS
+handshake observed, never one carried in a message — a pairing offer deliberately contains no
+fingerprint at all. That is what a machine in the middle cannot defeat: it holds its own key, so
+it can only ever produce a code that matches one screen. Two ends that present the same key are
+refused outright, because there is nothing for a code to tell apart.
+
+This is the one moment an unknown certificate is accepted, and it is bounded: a machine announces
+itself, and accepts calls at all, only while that window is open. A machine that is not being
+added is not reachable.
+
+## Remembering machines
+
+Identity and paired machines are kept on disk, because a ceremony that had to be repeated after
+every restart would not be worth performing. A damaged identity or peers file is reported, never
+replaced: minting a fresh identity would make every paired machine refuse this one without
+explanation, and reporting no peers would look like a fresh install and invite re-pairing into a
+weaker state.
+
+A machine that pairs again replaces its old entry, whether it comes back with a new key under the
+same identifier or the same key under a new one. Leaving the old entry behind would offer the
+user a machine that can never connect.
+
+Paired machines are reached by hostname, resolved on every attempt, because an address learned at
+pairing time does not survive a new lease. A machine that is merely switched off is retried
+indefinitely; one that actively refuses this machine is reported at once, because no amount of
+retrying will change its mind.
+
+Forgetting a machine withdraws what was shared with it before dropping the machine itself, so
+there is never a moment where it is no longer listed but its work is still authorized.
+
 ## What is still unproven
 
 Everything above is covered by tests on one machine over loopback. Real LAN transport, a network
@@ -174,3 +212,8 @@ The session behaviour is tested against a stand-in for the Copilot session runti
 one. That a task, its reply, and a follow-up genuinely arrive in a live session, and that a native
 question answered on one machine at the same moment as its mirror resolves cleanly, are the two
 things a second machine is needed to establish.
+
+Pairing is exercised over real TLS between two identities, but both ends are on one machine. That
+multicast announcements cross this particular network, that the two people see the same code on
+two screens, and that a machine found by announcement can afterwards be reached by the hostname it
+gave, are the parts of adding a machine that only two machines can settle.

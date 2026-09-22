@@ -9,6 +9,7 @@ internal sealed class TrayShell : IDisposable
 	private readonly NotifyIcon m_icon;
 	private readonly MachineStore m_store;
 	private readonly MachineIdentity m_identity;
+	private readonly GrantBook m_grants = new();
 	private readonly Dictionary<string, EPeerPresence> m_presence = [];
 	private List<PairedPeer> m_peers;
 	private bool m_adding;
@@ -84,8 +85,19 @@ internal sealed class TrayShell : IDisposable
 					menu.Items.Add(entry);
 					break;
 				}
-				case ETrayItemKind.Heading:
 				case ETrayItemKind.Peer:
+				{
+					var entry = new ToolStripMenuItem(item.Text) { Enabled = item.Enabled };
+					if (item.DeviceId != null)
+					{
+						var device_id = item.DeviceId;
+						entry.Click += (_, _) => Show_machine(device_id);
+					}
+
+					menu.Items.Add(entry);
+					break;
+				}
+				case ETrayItemKind.Heading:
 				{
 					menu.Items.Add(new ToolStripMenuItem(item.Text) { Enabled = item.Enabled });
 					break;
@@ -122,8 +134,49 @@ internal sealed class TrayShell : IDisposable
 		}
 	}
 
-	private void Remember(PairedPeer added)
+	// Opens what is known about one machine, and acts on the decision if the user forgets it.
+	private void Show_machine(string device_id)
 	{
+		var peer = m_peers.FirstOrDefault(p => p.DeviceId == device_id);
+		if (peer is null)
+			return;
+
+		using var window = new MachineForm(peer, m_presence.GetValueOrDefault(device_id, EPeerPresence.NeverSeen));
+		window.ShowDialog();
+		if (window.Forgotten)
+			Forget(peer);
+
+		Rebuild();
+	}
+
+	// Forgetting a machine withdraws what was shared with it before the machine itself is dropped, so there is
+	// no moment where it is no longer listed but its work is still authorized.
+	private void Forget(PairedPeer peer)
+	{
+		m_grants.RevokePeer(peer.DeviceId, "machine_forgotten");
+
+		var kept = MachineBook.Without(m_peers, peer.Fingerprint);
+		try
+		{
+			m_store.SavePeers(kept);
+			m_peers = [.. kept];
+			m_presence.Remove(peer.DeviceId);
+		}
+		catch (MachineStoreException error)
+		{
+			// The machine has already lost its authority, so the state on screen is the truthful one even
+			// though it did not reach the disk. Saying so is better than letting it reappear at the next start.
+			m_peers = [.. kept];
+			m_presence.Remove(peer.DeviceId);
+			MessageBox.Show(
+				$"\u201c{peer.DisplayName}\u201d was forgotten, but the change could not be saved and it may come back when this machine restarts.\n\n{error.Message}",
+				"Copilot Satelite",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Warning);
+		}
+	}
+
+	private void Remember(PairedPeer added)	{
 		var kept = MachineBook.With(m_peers, added);
 		try
 		{

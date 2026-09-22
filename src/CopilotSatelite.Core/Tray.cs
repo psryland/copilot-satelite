@@ -66,11 +66,14 @@ public static class TrayMenu
 			.OrderBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase)
 			.ThenBy(p => p.DeviceId, StringComparer.Ordinal);
 
+		// The placeholder is not a machine, so it cannot be acted on the way a real row can.
 		if (state.Peers.Count == 0)
 			items.Add(new TrayItem(ETrayItemKind.Peer, NoneText, Enabled: false));
 
+		// A machine's row opens what is known about it, which is also where it can be forgotten. Putting the
+		// destructive action behind the row rather than in the menu keeps it out of reach of a stray click.
 		foreach (var peer in ordered)
-			items.Add(new TrayItem(ETrayItemKind.Peer, Describe(peer, PresenceOf(state, peer.DeviceId)), Enabled: false, peer.DeviceId));
+			items.Add(new TrayItem(ETrayItemKind.Peer, Describe(peer, PresenceOf(state, peer.DeviceId)), Enabled: true, peer.DeviceId));
 
 		items.Add(new TrayItem(ETrayItemKind.Separator, string.Empty, Enabled: false));
 
