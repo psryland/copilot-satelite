@@ -177,6 +177,12 @@ public sealed class Store
 			RequireHealthy();
 			var index = m_journal.Outbox.FindIndex(x => x.Message.Id == id);
 			var previous = m_journal.Outbox[index];
+
+			// A result already in flight when the generation changed must not overwrite the fencing reason,
+			// because that would report a retryable transport error for a message that will never be sent.
+			if (previous.Message.Source != m_journal.Registration)
+				return;
+
 			if (previous.Accepted == accepted && previous.Error == error)
 				return;
 
