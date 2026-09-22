@@ -17,7 +17,9 @@ public enum EBindingState
 // display-only and is never used to match, resume, or authorize work.
 public sealed record Share(string ShareId, SessionRef Worker, string PeerDeviceId, string Label);
 
-public sealed record BindingRecord(Binding Binding, EBindingState State, string? Reason = null);
+// The peer is retained independently of the share because the proxy side adopts a binding but does not own
+// the share it came from. Forgetting that peer must still revoke the authority it introduced.
+public sealed record BindingRecord(Binding Binding, string PeerDeviceId, EBindingState State, string? Reason = null);
 
 // Grants and bindings decide who may submit work into a session. The rule everywhere is that authority comes
 // from the connection and the recorded grant, never from an identifier supplied in a message or tool argument.
@@ -25,7 +27,21 @@ public sealed class GrantBook
 {
 	private readonly Dictionary<string, Share> m_shares = [];
 	private readonly Dictionary<string, BindingRecord> m_bindings = [];
+	private readonly Store? m_store;
 	private readonly Lock m_lock = new();
+
+	public GrantBook(Store? store = null)
+	{
+		m_store = store;
+		if (store is null)
+			return;
+
+		foreach (var share in store.LoadShares())
+			m_shares[share.ShareId] = share;
+
+		foreach (var binding in store.LoadBindings())
+			m_bindings[binding.Binding.BindingId] = binding;
+	}
 
 	// The shares that exist now. Unlike bindings, a revoked share is removed rather than kept with a reason,
 	// so this is exactly what a peer is currently allowed to bind to.
@@ -48,6 +64,7 @@ public sealed class GrantBook
 		lock (m_lock)
 		{
 			var share = new Share(Ids.New(), worker, peer_device_id, label);
+			m_store?.SaveShare(share);
 			m_shares[share.ShareId] = share;
 			return share;
 		}
@@ -55,18 +72,26 @@ public sealed class GrantBook
 
 	// Revoking a share also fences its bindings, because continued execution authority would outlive the
 	// permission it was derived from.
-	public void Unshare(string share_id)
+	public IReadOnlyList<Binding> Unshare(string share_id)
 	{
 		lock (m_lock)
 		{
 			if (!m_shares.Remove(share_id))
-				return;
+				return [];
 
+			m_store?.RemoveShare(share_id);
+			var affected = new List<Binding>();
 			foreach (var (id, record) in m_bindings.ToArray())
 			{
 				if (record.Binding.ShareId == share_id && record.State == EBindingState.Active)
-					m_bindings[id] = record with { State = EBindingState.Revoked, Reason = "share_revoked" };
+				{
+					var revoked = record with { State = EBindingState.Revoked, Reason = "share_revoked" };
+					m_store?.SaveBinding(revoked);
+					m_bindings[id] = revoked;
+					affected.Add(record.Binding);
+				}
 			}
+			return affected;
 		}
 	}
 
@@ -74,27 +99,49 @@ public sealed class GrantBook
 	// bound, which is what stops two orchestrators from driving one worker without either noticing.
 	public Binding Bind(string share_id, SessionRef proxy)
 	{
-		if (!proxy.IsValid)
-			throw new ProtocolException("A binding must name a valid proxy session generation.");
+		lock (m_lock)
+		{
+			var share = m_shares.GetValueOrDefault(share_id)
+				?? throw new ProtocolException("Unknown or revoked share.");
+			return BindLocked(share, proxy);
+		}
+	}
 
+	// A remote bind is accepted only from the authenticated machine the human offered the share to. The peer
+	// identity comes from pinned TLS, never from a field supplied by the caller.
+	public Binding Bind(string share_id, SessionRef proxy, string peer_device_id)
+	{
 		lock (m_lock)
 		{
 			if (!m_shares.TryGetValue(share_id, out var share))
 				throw new ProtocolException("Unknown or revoked share.");
 
-			var existing = m_bindings.Values.FirstOrDefault(x => x.Binding.ShareId == share_id && x.State == EBindingState.Active);
-			if (existing is not null)
-			{
-				if (existing.Binding.Proxy == proxy)
-					return existing.Binding;
+			if (share.PeerDeviceId != peer_device_id)
+				throw new ProtocolException("This share was offered to a different machine.");
 
-				throw new ProtocolException("This session is already bound to another proxy.");
-			}
-
-			var binding = new Binding(Ids.New(), share_id, proxy, share.Worker);
-			m_bindings[binding.BindingId] = new BindingRecord(binding, EBindingState.Active);
-			return binding;
+			return BindLocked(share, proxy);
 		}
+	}
+
+	private Binding BindLocked(Share share, SessionRef proxy)
+	{
+		if (!proxy.IsValid)
+			throw new ProtocolException("A binding must name a valid proxy session generation.");
+
+		var existing = m_bindings.Values.FirstOrDefault(x => x.Binding.ShareId == share.ShareId && x.State == EBindingState.Active);
+		if (existing is not null)
+		{
+			if (existing.Binding.Proxy == proxy)
+				return existing.Binding;
+
+			throw new ProtocolException("This session is already bound to another proxy.");
+		}
+
+		var binding = new Binding(Ids.New(), share.ShareId, proxy, share.Worker);
+		var record = new BindingRecord(binding, share.PeerDeviceId, EBindingState.Active);
+		m_store?.SaveBinding(record);
+		m_bindings[binding.BindingId] = record;
+		return binding;
 	}
 
 	// Withdraws everything shared with one machine, for when the user stops trusting it. Bindings derived from
@@ -106,11 +153,17 @@ public sealed class GrantBook
 		{
 			foreach (var share in m_shares.Values.Where(s => s.PeerDeviceId == peer_device_id).ToArray())
 			{
+				m_store?.RemoveShare(share.ShareId);
 				m_shares.Remove(share.ShareId);
-				foreach (var (id, record) in m_bindings.ToArray())
+			}
+
+			foreach (var (id, record) in m_bindings.ToArray())
+			{
+				if (record.PeerDeviceId == peer_device_id && record.State == EBindingState.Active)
 				{
-					if (record.Binding.ShareId == share.ShareId && record.State == EBindingState.Active)
-						m_bindings[id] = record with { State = EBindingState.Revoked, Reason = reason };
+					var revoked = record with { State = EBindingState.Revoked, Reason = reason };
+					m_store?.SaveBinding(revoked);
+					m_bindings[id] = revoked;
 				}
 			}
 		}
@@ -138,16 +191,19 @@ public sealed class GrantBook
 	// The peer owns the share, so the binding it created has to be recorded here before its work can be
 	// authorized. Adopting the same binding again is how a reconnect re-establishes it without forking the
 	// conversation; adopting a conflicting definition of an existing binding is refused.
-	public Binding Adopt(Binding binding)
+	public Binding Adopt(Binding binding, string peer_device_id)
 	{
 		if (!binding.Proxy.IsValid || !binding.Worker.IsValid)
 			throw new ProtocolException("An adopted binding must name valid session generations.");
+
+		if (string.IsNullOrWhiteSpace(peer_device_id))
+			throw new ProtocolException("An adopted binding must name the authenticated peer that created it.");
 
 		lock (m_lock)
 		{
 			if (m_bindings.TryGetValue(binding.BindingId, out var existing))
 			{
-				if (existing.Binding != binding)
+				if (existing.Binding != binding || existing.PeerDeviceId != peer_device_id)
 					throw new ProtocolException("This binding identity is already known with different participants.");
 
 				return existing.Binding;
@@ -159,7 +215,9 @@ public sealed class GrantBook
 			if (bound is not null)
 				throw new ProtocolException("That worker session is already bound to a proxy.");
 
-			m_bindings[binding.BindingId] = new BindingRecord(binding, EBindingState.Active);
+			var record = new BindingRecord(binding, peer_device_id, EBindingState.Active);
+			m_store?.SaveBinding(record);
+			m_bindings[binding.BindingId] = record;
 			return binding;
 		}
 	}
@@ -177,7 +235,11 @@ public sealed class GrantBook
 
 				var affected = record.Binding.Proxy == replaced || record.Binding.Worker == replaced;
 				if (affected)
-					m_bindings[id] = record with { State = EBindingState.Fenced, Reason = "generation_replaced" };
+				{
+					var fenced = record with { State = EBindingState.Fenced, Reason = "generation_replaced" };
+					m_store?.SaveBinding(fenced);
+					m_bindings[id] = fenced;
+				}
 			}
 		}
 	}
@@ -187,7 +249,32 @@ public sealed class GrantBook
 		lock (m_lock)
 		{
 			if (m_bindings.TryGetValue(binding_id, out var record) && record.State == EBindingState.Active)
-				m_bindings[binding_id] = record with { State = EBindingState.Revoked, Reason = reason };
+			{
+				var revoked = record with { State = EBindingState.Revoked, Reason = reason };
+				m_store?.SaveBinding(revoked);
+				m_bindings[binding_id] = revoked;
+			}
+		}
+	}
+
+	// A peer may revoke only authority that same authenticated peer introduced. Unknown bindings are already
+	// harmless and make revocation idempotent across a response lost during reconnect.
+	public void RevokeFromPeer(string binding_id, string peer_device_id, string reason)
+	{
+		lock (m_lock)
+		{
+			if (!m_bindings.TryGetValue(binding_id, out var record))
+				return;
+
+			if (record.PeerDeviceId != peer_device_id)
+				throw new ProtocolException("A machine cannot revoke a binding introduced by another peer.");
+
+			if (record.State != EBindingState.Active)
+				return;
+
+			var revoked = record with { State = EBindingState.Revoked, Reason = reason };
+			m_store?.SaveBinding(revoked);
+			m_bindings[binding_id] = revoked;
 		}
 	}
 

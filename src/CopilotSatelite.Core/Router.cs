@@ -8,7 +8,6 @@ public sealed class PeerRouter(Store store, GrantBook grants, string device_id) 
 	private readonly PeerSession m_session = new(store, grants);
 	private readonly GrantBook m_grants = grants;
 	private readonly string m_device_id = device_id;
-	private readonly SemaphoreSlim m_writing = new(1, 1);
 	private readonly Lock m_adoption = new();
 	private PeerLink? m_link;
 	private bool m_we_dialled;
@@ -39,8 +38,16 @@ public sealed class PeerRouter(Store store, GrantBook grants, string device_id) 
 		// Every known binding declares a watermark, including a revoked one, so the peer does not re-send work
 		// for it and trip the authorization that would end the connection. Only live bindings are replayed.
 		var known = m_grants.Bindings.Select(x => x.Binding.BindingId).ToList();
-		var live = m_grants.Bindings.Where(x => x.State == EBindingState.Active).Select(x => x.Binding.BindingId).ToList();
-		await link.ExchangeResumeAsync(m_session.DescribeResume(m_device_id, known), cancel).ConfigureAwait(false);
+		var resume = await link.ExchangeResumeAsync(m_session.DescribeResume(m_device_id, known), cancel).ConfigureAwait(false);
+		foreach (var (binding_id, reason) in resume.Revocations)
+			m_grants.RevokeFromPeer(binding_id, link.Peer.DeviceId, reason);
+
+		// Resume revocations must change the replay set before any queued frame is considered. Computing this
+		// earlier could send work under authority the exchange had just withdrawn.
+		var live = m_grants.Bindings
+			.Where(x => x.State == EBindingState.Active)
+			.Select(x => x.Binding.BindingId)
+			.ToList();
 
 		if (!Adopt(link, we_dialled))
 		{
@@ -79,14 +86,48 @@ public sealed class PeerRouter(Store store, GrantBook grants, string device_id) 
 	public async Task SendAsync(Envelope message, CancellationToken cancel)
 	{
 		var link = m_link ?? throw new InvalidOperationException("There is no peer link to send on.");
-		await m_writing.WaitAsync(cancel).ConfigureAwait(false);
+		await link.SendAsync(message, cancel).ConfigureAwait(false);
+	}
+
+	// Offers are intentionally live rather than cached. A withdrawn share must disappear before another local
+	// session can bind to stale authority.
+	public async Task<IReadOnlyList<PeerOffer>> OffersAsync(CancellationToken cancel)
+	{
+		var link = m_link ?? throw new ProtocolException("The paired machine is not connected.");
+		var result = await link.RequestAsync<PeerOffersRequest, PeerOffersResult>(EPeerFrameKind.Offers, new PeerOffersRequest(), cancel).ConfigureAwait(false);
+		return result.Offers;
+	}
+
+	// The worker bridge creates the binding because it owns the share. This proxy bridge adopts the exact
+	// returned definition and records which authenticated peer introduced it before exposing it locally.
+	public async Task<Binding> BindAsync(string share_id, SessionRef proxy, CancellationToken cancel)
+	{
+		var link = m_link ?? throw new ProtocolException("The paired machine is not connected.");
+		var result = await link.RequestAsync<PeerBindRequest, BindResult>(
+			EPeerFrameKind.Bind,
+			new PeerBindRequest(share_id, proxy),
+			cancel).ConfigureAwait(false);
+		return m_grants.Adopt(result.Binding, link.Peer.DeviceId);
+	}
+
+	// Live notification gives the connected machine an immediate answer. The persisted revocation in every
+	// resume request is the fallback when no link exists or this one drops before its acknowledgement.
+	public async Task RevokeAsync(string binding_id, string reason, CancellationToken cancel)
+	{
+		var link = m_link;
+		if (link is null)
+			return;
+
 		try
 		{
-			await link.SendAsync(message, cancel).ConfigureAwait(false);
+			await link.RequestAsync<PeerRevokeRequest, PeerAcknowledged>(
+				EPeerFrameKind.Revoke,
+				new PeerRevokeRequest(binding_id, reason),
+				cancel).ConfigureAwait(false);
 		}
-		finally
+		catch (IOException)
 		{
-			m_writing.Release();
+			// The next authenticated resume carries the same persisted revocation.
 		}
 	}
 
@@ -147,6 +188,5 @@ public sealed class PeerRouter(Store store, GrantBook grants, string device_id) 
 	public void Dispose()
 	{
 		m_link?.Dispose();
-		m_writing.Dispose();
 	}
 }

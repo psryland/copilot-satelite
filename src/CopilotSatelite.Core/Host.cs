@@ -18,6 +18,9 @@ public interface IPeerChannel
 	bool Connected { get; }
 	string? DeviceId { get; }
 	Task SendAsync(Envelope message, CancellationToken cancel);
+	Task<IReadOnlyList<PeerOffer>> OffersAsync(CancellationToken cancel);
+	Task<Binding> BindAsync(string share_id, SessionRef proxy, CancellationToken cancel);
+	Task RevokeAsync(string binding_id, string reason, CancellationToken cancel);
 }
 
 // One connected session. The host answers its requests and pushes deliveries to it, so both sides write to the
@@ -139,15 +142,24 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 				case EControlKind.Unshare:
 				{
 					var request = Control.Read<UnshareRequest>(frame);
-					m_grants.Unshare(request.ShareId);
+					var revoked = m_grants.Unshare(request.ShareId);
+					foreach (var binding in revoked)
+						await m_peer.RevokeAsync(binding.BindingId, "share_revoked", cancel).ConfigureAwait(false);
+
 					await RespondAsync(channel, frame, new AcknowledgedResult(request.ShareId), cancel).ConfigureAwait(false);
+					break;
+				}
+				case EControlKind.Offers:
+				{
+					var offers = await m_peer.OffersAsync(cancel).ConfigureAwait(false);
+					await RespondAsync(channel, frame, new OffersResult(offers), cancel).ConfigureAwait(false);
 					break;
 				}
 				case EControlKind.Bind:
 				{
 					var request = Control.Read<BindRequest>(frame);
 					RequireOwnSession(channel, request.Proxy);
-					var binding = m_grants.Bind(request.ShareId, request.Proxy);
+					var binding = await m_peer.BindAsync(request.ShareId, request.Proxy, cancel).ConfigureAwait(false);
 					await RespondAsync(channel, frame, new BindResult(binding), cancel).ConfigureAwait(false);
 					break;
 				}

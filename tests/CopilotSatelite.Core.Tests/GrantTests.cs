@@ -14,6 +14,11 @@ public class GrantTests
 		return m_grants.Bind(share.ShareId, m_proxy);
 	}
 
+	private static string StorePath()
+	{
+		return Path.Combine(Path.GetTempPath(), $"satelite-{Ids.New()}.db");
+	}
+
 	[Fact]
 	public void A_session_that_was_never_shared_cannot_be_bound_even_by_an_authenticated_peer()
 	{
@@ -115,7 +120,7 @@ public class GrantTests
 		var peer = new GrantBook();
 		var binding = Bind();
 
-		peer.Adopt(binding);
+		peer.Adopt(binding, "peer-device");
 
 		peer.Authorize(Make.Envelope(EEnvelopeKind.Task, m_proxy, m_worker, binding.BindingId));
 	}
@@ -126,8 +131,8 @@ public class GrantTests
 		var peer = new GrantBook();
 		var binding = Bind();
 
-		peer.Adopt(binding);
-		peer.Adopt(binding);
+		peer.Adopt(binding, "peer-device");
+		peer.Adopt(binding, "peer-device");
 
 		Assert.Single(peer.Bindings);
 	}
@@ -137,22 +142,22 @@ public class GrantTests
 	{
 		var peer = new GrantBook();
 		var binding = Bind();
-		peer.Adopt(binding);
+		peer.Adopt(binding, "peer-device");
 
 		var impostor = binding with { Proxy = Make.Session() };
 
-		Assert.Throws<ProtocolException>(() => peer.Adopt(impostor));
+		Assert.Throws<ProtocolException>(() => peer.Adopt(impostor, "peer-device"));
 	}
 
 	[Fact]
 	public void Adoption_cannot_be_used_to_attach_a_second_proxy_to_an_already_bound_session()
 	{
 		var peer = new GrantBook();
-		peer.Adopt(Bind());
+		peer.Adopt(Bind(), "peer-device");
 
 		var rival = new Binding(Ids.New(), Ids.New(), Make.Session(), m_worker);
 
-		Assert.Throws<ProtocolException>(() => peer.Adopt(rival));
+		Assert.Throws<ProtocolException>(() => peer.Adopt(rival, "peer-device"));
 	}
 
 	[Fact]
@@ -161,7 +166,7 @@ public class GrantTests
 		var peer = new GrantBook();
 		var binding = new Binding(Ids.New(), Ids.New(), new SessionRef("not-an-id", "also-not"), m_worker);
 
-		Assert.Throws<ProtocolException>(() => peer.Adopt(binding));
+		Assert.Throws<ProtocolException>(() => peer.Adopt(binding, "peer-device"));
 		Assert.Empty(peer.Bindings);
 	}
 
@@ -174,5 +179,66 @@ public class GrantTests
 		m_grants.Authorize(Make.Envelope(EEnvelopeKind.Task, m_proxy, m_worker, binding.BindingId));
 		m_grants.Authorize(Make.Envelope(EEnvelopeKind.Reply, m_worker, m_proxy, binding.BindingId, task_id));
 		m_grants.Authorize(Make.Envelope(EEnvelopeKind.Status, m_worker, m_proxy, binding.BindingId, task_id));
+	}
+
+	[Fact]
+	public void Shares_and_bindings_survive_a_bridge_store_reopening()
+	{
+		var path = StorePath();
+		try
+		{
+			Binding binding;
+			Share share;
+			using (var store = new Store(path))
+			{
+				var grants = new GrantBook(store);
+				share = grants.CreateShare(m_worker, "peer-device", "Laptop session");
+				binding = grants.Bind(share.ShareId, m_proxy);
+			}
+
+			using var reopened = new Store(path);
+			var restored = new GrantBook(reopened);
+
+			Assert.Equal(share, Assert.Single(restored.Shares));
+			var record = Assert.Single(restored.Bindings);
+			Assert.Equal(binding, record.Binding);
+			Assert.Equal("peer-device", record.PeerDeviceId);
+			Assert.Equal(EBindingState.Active, record.State);
+		}
+		finally
+		{
+			foreach (var suffix in new[] { "", "-wal", "-shm" })
+				File.Delete(path + suffix);
+		}
+	}
+
+	[Fact]
+	public void Revocation_survives_a_bridge_store_reopening()
+	{
+		var path = StorePath();
+		try
+		{
+			Binding binding;
+			using (var store = new Store(path))
+			{
+				var grants = new GrantBook(store);
+				var share = grants.CreateShare(m_worker, "peer-device", "Laptop session");
+				binding = grants.Bind(share.ShareId, m_proxy);
+				grants.RevokePeer("peer-device", "machine_forgotten");
+			}
+
+			using var reopened = new Store(path);
+			var restored = new GrantBook(reopened);
+
+			Assert.Empty(restored.Shares);
+			var record = restored.Find(binding.BindingId)!;
+			Assert.Equal(EBindingState.Revoked, record.State);
+			Assert.Equal("machine_forgotten", record.Reason);
+		}
+		finally
+		{
+			foreach (var suffix in new[] { "", "-wal", "-shm" })
+				File.Delete(path + suffix);
+		}
 	}
 }

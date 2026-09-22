@@ -14,7 +14,7 @@ public sealed class BridgeService : IDisposable
 {
 	private readonly MachineIdentity m_identity;
 	private readonly Store m_store;
-	private readonly GrantBook m_grants = new();
+	private readonly GrantBook m_grants;
 	private readonly BootstrapRegistry m_registry = new();
 	private readonly PeerTrust m_trust = new();
 	private readonly PeerRouter m_router;
@@ -34,6 +34,7 @@ public sealed class BridgeService : IDisposable
 
 		m_identity = identity;
 		m_store = store;
+		m_grants = new GrantBook(store);
 		m_network = network ?? new SystemNetwork();
 		m_peers = [.. peers];
 		m_router = new PeerRouter(store, m_grants, identity.DeviceId);
@@ -103,10 +104,13 @@ public sealed class BridgeService : IDisposable
 
 	// Withdraws an offer. Any binding derived from it is fenced, so a machine already working through it
 	// cannot carry on with authority the offer no longer grants.
-	public void Unshare(string share_id)
+	public async Task UnshareAsync(string share_id, CancellationToken cancel = default)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(share_id);
-		m_grants.Unshare(share_id);
+		var revoked = m_grants.Unshare(share_id);
+		foreach (var binding in revoked)
+			await m_router.RevokeAsync(binding.BindingId, "share_revoked", cancel).ConfigureAwait(false);
+
 		SessionsChanged?.Invoke();
 	}
 

@@ -41,9 +41,9 @@ public sealed class ServiceTests : IDisposable
 		return port;
 	}
 
-	private BridgeService NewService(MachineIdentity machine, IEnumerable<PairedPeer> peers, int port, int dial_port)
+	private BridgeService NewService(MachineIdentity machine, IEnumerable<PairedPeer> peers, int port, int dial_port, string? pipe_name = null)
 	{
-		var service = new BridgeService(machine, NewStore(), peers, $@"satelite-test-{Ids.New()}", port)
+		var service = new BridgeService(machine, NewStore(), peers, pipe_name ?? $@"satelite-test-{Ids.New()}", port)
 		{
 			DialPort = dial_port,
 		};
@@ -55,15 +55,29 @@ public sealed class ServiceTests : IDisposable
 	// Both machines run and each can reach the other, which is what a pair of tray applications amounts to.
 	private (BridgeService desktop, BridgeService laptop) Pair()
 	{
+		var (desktop, laptop, _, _) = PairWithPipes();
+		return (desktop, laptop);
+	}
+
+	private (BridgeService desktop, BridgeService laptop, string desktop_pipe, string laptop_pipe) PairWithPipes()
+	{
 		var desktop_port = FreePort();
 		var laptop_port = FreePort();
+		var desktop_pipe = $@"satelite-test-{Ids.New()}";
+		var laptop_pipe = $@"satelite-test-{Ids.New()}";
 
-		var desktop = NewService(m_desktop, [AsPeer(m_laptop)], desktop_port, laptop_port);
-		var laptop = NewService(m_laptop, [AsPeer(m_desktop)], laptop_port, desktop_port);
+		var desktop = NewService(m_desktop, [AsPeer(m_laptop)], desktop_port, laptop_port, desktop_pipe);
+		var laptop = NewService(m_laptop, [AsPeer(m_desktop)], laptop_port, desktop_port, laptop_pipe);
 
 		_ = desktop.RunAsync(m_cancel.Token);
 		_ = laptop.RunAsync(m_cancel.Token);
-		return (desktop, laptop);
+		return (desktop, laptop, desktop_pipe, laptop_pipe);
+	}
+
+	private async Task<FakeSession> JoinAsync(BridgeService service, string pipe_name, SessionRef session)
+	{
+		var token = service.Register(session);
+		return await FakeSession.ConnectAsync(pipe_name, token.Secret, m_cancel.Token);
 	}
 
 	// Polls rather than waits on an event, because the thing being waited for is the product of several loops
@@ -107,7 +121,7 @@ public sealed class ServiceTests : IDisposable
 		var proxy = Make.Session();
 		var share = desktop.Grants.CreateShare(worker, "laptop", "Laptop session");
 		var binding = desktop.Grants.Bind(share.ShareId, proxy);
-		laptop.Grants.Adopt(binding);
+		laptop.Grants.Adopt(binding, "peer-device");
 
 		var sent = Make.Envelope(source: proxy, target: worker, binding_id: binding.BindingId, sequence: 0);
 		desktop.Store.Enqueue(sent, "outbound");
@@ -115,6 +129,57 @@ public sealed class ServiceTests : IDisposable
 		Assert.True(
 			await Until(() => laptop.Store.Find(sent.MessageId) is not null, TimeSpan.FromSeconds(30)),
 			"The work never reached the other machine.");
+	}
+
+	// The live-use path in one test: two existing sessions identify over real named pipes, the worker offers
+	// itself, the proxy discovers and binds that offer through authenticated peer frames, and the first task is
+	// authorized and delivered to the worker session.
+	[Fact]
+	public async Task Existing_sessions_can_share_bind_and_deliver_work_end_to_end()
+	{
+		var (desktop, laptop, desktop_pipe, laptop_pipe) = PairWithPipes();
+		Assert.True(await Until(() => Connected(desktop, "laptop") && Connected(laptop, "desktop"), TimeSpan.FromSeconds(30)), "The machines never connected.");
+
+		var worker = Make.Session();
+		var proxy = Make.Session();
+		using var worker_client = await JoinAsync(desktop, desktop_pipe, worker);
+		using var proxy_client = await JoinAsync(laptop, laptop_pipe, proxy);
+
+		var share_frame = await worker_client.RequestAsync(
+			EControlKind.Share,
+			new ShareRequest(worker, "laptop", "Physics sandbox"),
+			m_cancel.Token);
+		var share_id = Control.Read<ShareResult>(share_frame).ShareId;
+
+		var offers_frame = await proxy_client.RequestAsync(EControlKind.Offers, new { }, m_cancel.Token);
+		var offer = Assert.Single(Control.Read<OffersResult>(offers_frame).Offers);
+		Assert.Equal(share_id, offer.ShareId);
+		Assert.Equal("Physics sandbox", offer.Label);
+
+		var bind_frame = await proxy_client.RequestAsync(
+			EControlKind.Bind,
+			new BindRequest(offer.ShareId, proxy),
+			m_cancel.Token);
+		var binding = Control.Read<BindResult>(bind_frame).Binding;
+
+		var submit_frame = await proxy_client.RequestAsync(
+			EControlKind.Submit,
+			new SubmitRequest(EEnvelopeKind.Task, binding.BindingId, worker, Make.Payload("report the branch")),
+			m_cancel.Token);
+		var submit = Control.Read<SubmitResult>(submit_frame);
+
+		var delivery_frame = await worker_client.ReadAsync(m_cancel.Token);
+		Assert.Equal(EControlKind.Delivery, delivery_frame.Kind);
+		Assert.Equal(submit.MessageId, delivery_frame.CorrelationId);
+		var delivered = Control.Read<DeliveryNotice>(delivery_frame).Message;
+		Assert.Equal(proxy, delivered.Source);
+		Assert.Equal(worker, delivered.Target);
+		Assert.Equal("report the branch", delivered.Payload.GetProperty("text").GetString());
+
+		await desktop.UnshareAsync(share_id, m_cancel.Token);
+		Assert.True(
+			await Until(() => laptop.Grants.Find(binding.BindingId)?.State == EBindingState.Revoked, TimeSpan.FromSeconds(10)),
+			"The proxy bridge did not revoke the binding after the worker withdrew its share.");
 	}
 
 	// Forgetting a machine has to take effect at once. Withdrawing trust alone only decides the next handshake,

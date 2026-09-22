@@ -41,6 +41,11 @@ export class SessionRuntime
 		return this.m_binding_id !== null;
 	}
 
+	get BindingId()
+	{
+		return this.m_binding_id;
+	}
+
 	// Serializing callbacks also handles assistant events emitted before send() returns its correlation ID: the
 	// event that names a message can otherwise be processed before the map entry that identifies it exists.
 	Schedule(action)
@@ -87,8 +92,47 @@ export class SessionRuntime
 		if (role !== undefined)
 			this.AdoptRole(role);
 
+		if (this.Bound)
+		{
+			const same_peer =
+				this.m_peer.session_id === peer.session_id &&
+				this.m_peer.instance_id === peer.instance_id;
+			if (this.m_binding_id !== binding_id || !same_peer)
+				throw new Error("This session is already attached to a different shared session.");
+
+			return;
+		}
+
 		this.m_binding_id = binding_id;
 		this.m_peer = peer;
+	}
+
+	// Revocation ends the transport relationship but not the session's role or history. Keeping the proxy role
+	// allows the same existing session to bind another offer without pretending its earlier conversation vanished.
+	Detach()
+	{
+		// Nothing correlated to the old binding may be emitted through a replacement. This includes work held
+		// during an outage and later session events whose runtime identifiers still belong to the old task.
+		this.m_outbox = [];
+		this.m_tasks.clear();
+		this.m_turns.clear();
+		this.m_tools.clear();
+		this.m_progress.clear();
+		this.m_requests.clear();
+		this.m_turn = null;
+
+		// A mirrored question cannot remain actionable after its authority is gone. Withdrawal is best effort
+		// because the host may not have assigned the local form an identifier yet; the resolved flag still makes
+		// any later human answer inert.
+		for (const mirror of this.m_mirrors.values())
+		{
+			mirror.resolved = true;
+			void this.Withdraw(mirror).catch(error => this.Report(error));
+		}
+		this.m_mirrors.clear();
+
+		this.m_binding_id = null;
+		this.m_peer = null;
 	}
 
 	// Submissions are held rather than dropped when the bridge is unreachable, so a reply produced during a
@@ -309,7 +353,7 @@ export class SessionRuntime
 			}
 			case "session.shutdown":
 			{
-				this.m_binding_id = null;
+				this.Detach();
 				break;
 			}
 			default:
@@ -359,7 +403,7 @@ export class SessionRuntime
 	{
 		if (event.type === "session.shutdown")
 		{
-			this.m_binding_id = null;
+			this.Detach();
 			return;
 		}
 

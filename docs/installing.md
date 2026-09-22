@@ -85,12 +85,27 @@ Once both machines are paired, right-click the tray icon and choose **Share a se
 connected session, pick the machine, and give it a name — the name is what you will see on the
 other machine, so make it one you will recognise.
 
+The session itself can do the same thing with `satelite_share`. It asks you to confirm the paired
+machine and label before creating the offer.
+
 Sessions are listed by the identifiers their runtime gave them, which are not meaningful. With
 one session connected there is nothing to choose between; with several, the identifier is the
 only thing that tells them apart.
 
+In the existing Copilot session on the other machine:
+
+1. Use `satelite_offers` to list the live offers that machine is allowed to see.
+2. Use `satelite_bind` with the displayed `share_id`. Confirm the session label when Copilot asks.
+3. Use `satelite_send` to send a task. Later calls send follow-ups through the same binding.
+4. Use `satelite_status` to inspect the connection without sending anything.
+
+Binding does not start a replacement agent or a new session. It connects the two Copilot sessions
+that are already open. The owning session receives the task in the background and its replies,
+progress and questions return to the sending session.
+
 To stop sharing, click the offer's row in the menu and confirm. Anything the other machine is
-doing through it stops immediately.
+doing through it stops immediately. The other session learns that the binding is gone on its next
+status, bind, or send operation and may then bind another offer.
 
 Forgetting a machine also stops everything shared with it.
 
