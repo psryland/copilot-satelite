@@ -1,0 +1,173 @@
+using System.Diagnostics;
+
+namespace CopilotSatelite.Core;
+
+
+// Why a binding stopped being usable. Kept distinct from transport state so a revoked binding is never
+// reported as a network problem that might clear on its own.
+public enum EBindingState
+{
+	Active,
+	Revoked,
+	Fenced,
+}
+
+// A share is the worker's explicit offer of one session to one peer. Local extension registration alone
+// never publishes a session, so an unshared session is invisible even to an authenticated peer. The label is
+// display-only and is never used to match, resume, or authorize work.
+public sealed record Share(string ShareId, SessionRef Worker, string PeerDeviceId, string Label);
+
+public sealed record BindingRecord(Binding Binding, EBindingState State, string? Reason = null);
+
+// Grants and bindings decide who may submit work into a session. The rule everywhere is that authority comes
+// from the connection and the recorded grant, never from an identifier supplied in a message or tool argument.
+public sealed class GrantBook
+{
+	private readonly Dictionary<string, Share> m_shares = [];
+	private readonly Dictionary<string, BindingRecord> m_bindings = [];
+	private readonly Lock m_lock = new();
+
+	public Share CreateShare(SessionRef worker, string peer_device_id, string label)
+	{
+		if (!worker.IsValid)
+			throw new ProtocolException("A share must name a valid worker session generation.");
+
+		lock (m_lock)
+		{
+			var share = new Share(Ids.New(), worker, peer_device_id, label);
+			m_shares[share.ShareId] = share;
+			return share;
+		}
+	}
+
+	// Revoking a share also fences its bindings, because continued execution authority would outlive the
+	// permission it was derived from.
+	public void Unshare(string share_id)
+	{
+		lock (m_lock)
+		{
+			if (!m_shares.Remove(share_id))
+				return;
+
+			foreach (var (id, record) in m_bindings.ToArray())
+			{
+				if (record.Binding.ShareId == share_id && record.State == EBindingState.Active)
+					m_bindings[id] = record with { State = EBindingState.Revoked, Reason = "share_revoked" };
+			}
+		}
+	}
+
+	// The worker side owns the binding exclusively: a second proxy cannot attach to a session that is already
+	// bound, which is what stops two orchestrators from driving one worker without either noticing.
+	public Binding Bind(string share_id, SessionRef proxy)
+	{
+		if (!proxy.IsValid)
+			throw new ProtocolException("A binding must name a valid proxy session generation.");
+
+		lock (m_lock)
+		{
+			if (!m_shares.TryGetValue(share_id, out var share))
+				throw new ProtocolException("Unknown or revoked share.");
+
+			var existing = m_bindings.Values.FirstOrDefault(x => x.Binding.ShareId == share_id && x.State == EBindingState.Active);
+			if (existing is not null)
+			{
+				if (existing.Binding.Proxy == proxy)
+					return existing.Binding;
+
+				throw new ProtocolException("This session is already bound to another proxy.");
+			}
+
+			var binding = new Binding(Ids.New(), share_id, proxy, share.Worker);
+			m_bindings[binding.BindingId] = new BindingRecord(binding, EBindingState.Active);
+			return binding;
+		}
+	}
+
+	public BindingRecord? Find(string binding_id)
+	{
+		lock (m_lock)
+		{
+			return m_bindings.GetValueOrDefault(binding_id);
+		}
+	}
+
+	// A reload replaces one side's instance while keeping its session. The old generation loses authority
+	// immediately; it is never silently carried over to the new one.
+	public void FenceGeneration(SessionRef replaced)
+	{
+		lock (m_lock)
+		{
+			foreach (var (id, record) in m_bindings.ToArray())
+			{
+				if (record.State != EBindingState.Active)
+					continue;
+
+				var affected = record.Binding.Proxy == replaced || record.Binding.Worker == replaced;
+				if (affected)
+					m_bindings[id] = record with { State = EBindingState.Fenced, Reason = "generation_replaced" };
+			}
+		}
+	}
+
+	public void Revoke(string binding_id, string reason)
+	{
+		lock (m_lock)
+		{
+			if (m_bindings.TryGetValue(binding_id, out var record) && record.State == EBindingState.Active)
+				m_bindings[binding_id] = record with { State = EBindingState.Revoked, Reason = reason };
+		}
+	}
+
+	// Authorization is checked per envelope rather than once per connection, so a binding revoked mid-conversation
+	// stops the very next message instead of the next reconnect.
+	public void Authorize(Envelope message)
+	{
+		var record = Find(message.BindingId) ?? throw new ProtocolException("Unknown binding.");
+		switch (record.State)
+		{
+			case EBindingState.Revoked:
+			{
+				throw new ProtocolException($"Binding revoked ({record.Reason}); it cannot carry further work.");
+			}
+			case EBindingState.Fenced:
+			{
+				throw new ProtocolException($"Binding fenced ({record.Reason}); the session generation it authorized has been replaced.");
+			}
+			case EBindingState.Active:
+			{
+				break;
+			}
+			default:
+			{
+				throw new ArgumentOutOfRangeException(nameof(message), record.State, "Unhandled binding state.");
+			}
+		}
+
+		var endpoints = (message.Source, message.Target);
+		var forward = endpoints == (record.Binding.Proxy, record.Binding.Worker);
+		var reverse = endpoints == (record.Binding.Worker, record.Binding.Proxy);
+		if (!forward && !reverse)
+			throw new ProtocolException("Envelope endpoints do not match its binding.");
+
+		// Only the worker can raise a human request, and only the proxy can answer one. Allowing either
+		// direction would let a proxy manufacture approvals for work it does not own. Revocation is exempt
+		// because either side must be able to withdraw its own participation.
+		if (message.Kind == EEnvelopeKind.Revocation)
+			return;
+
+		var expected_forward = message.Kind switch
+		{
+			EEnvelopeKind.Task => true,
+			EEnvelopeKind.Decision => true,
+			EEnvelopeKind.Reply => false,
+			EEnvelopeKind.Status => false,
+			EEnvelopeKind.Request => false,
+			EEnvelopeKind.Resolution => false,
+			EEnvelopeKind.Revocation => throw new UnreachableException("Revocation is handled above."),
+			_ => throw new ArgumentOutOfRangeException(nameof(message), message.Kind, "Unhandled envelope kind."),
+		};
+		if (forward != expected_forward)
+			throw new ProtocolException($"A {message.Kind} envelope may not travel in that direction.");
+	}
+}
