@@ -32,7 +32,7 @@ public sealed class RouterTests : IDisposable
 		var binding = desktop.Bind(share.ShareId, m_proxy);
 
 		var laptop = new GrantBook();
-		laptop.Adopt(binding);
+		laptop.Adopt(binding, "peer-device");
 
 		return (desktop, laptop, binding.BindingId);
 	}
@@ -84,6 +84,24 @@ public sealed class RouterTests : IDisposable
 		throw new TimeoutException("The router never reached the expected state.");
 	}
 
+	// Runs both ends of one authenticated connection until the test closes it. Binding negotiation uses the
+	// same read pumps as ordinary envelopes, so both sides have to be serving for a request to receive a reply.
+	private async Task<(Store desktop_store, Store laptop_store, PeerRouter desktop, PeerRouter laptop, Task desktop_serving, Task laptop_serving)> RunningPair(
+		GrantBook desktop_grants,
+		GrantBook laptop_grants)
+	{
+		var desktop_store = NewStore();
+		var laptop_store = NewStore();
+		var desktop = new PeerRouter(desktop_store, desktop_grants, "desktop");
+		var laptop = new PeerRouter(laptop_store, laptop_grants, "laptop");
+		var (desktop_link, laptop_link) = await ConnectedPair();
+
+		var desktop_serving = desktop.ServeAsync(desktop_link, we_dialled: false, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var laptop_serving = laptop.ServeAsync(laptop_link, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		await WaitUntilAsync(() => desktop.Connected && laptop.Connected);
+		return (desktop_store, laptop_store, desktop, laptop, desktop_serving, laptop_serving);
+	}
+
 	// Both machines evaluate the same rule from the same two identifiers, so they must agree on which of two
 	// simultaneous links survives. If they disagreed they would discard both and be left with no peer at all.
 	[Theory]
@@ -109,6 +127,100 @@ public sealed class RouterTests : IDisposable
 		Assert.False(router.Connected);
 		Assert.Null(router.DeviceId);
 		await Assert.ThrowsAsync<InvalidOperationException>(() => router.SendAsync(Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id), m_cancel.Token));
+	}
+
+	[Fact]
+	public async Task A_proxy_can_list_and_bind_only_the_offers_made_to_its_authenticated_machine()
+	{
+		var desktop_grants = new GrantBook();
+		var offered = desktop_grants.CreateShare(m_worker, "laptop", "Physics sandbox");
+		desktop_grants.CreateShare(Make.Session(), "shed", "Not for this machine");
+		var laptop_grants = new GrantBook();
+
+		var (desktop_store, laptop_store, desktop, laptop, desktop_serving, laptop_serving) = await RunningPair(desktop_grants, laptop_grants);
+		using var store1 = desktop_store;
+		using var store2 = laptop_store;
+		using var _ = desktop;
+		using var __ = laptop;
+
+		var offers = await laptop.OffersAsync(m_cancel.Token);
+		var visible = Assert.Single(offers);
+		Assert.Equal(offered.ShareId, visible.ShareId);
+		Assert.Equal("Physics sandbox", visible.Label);
+
+		var binding = await laptop.BindAsync(offered.ShareId, m_proxy, m_cancel.Token);
+		Assert.Equal(m_proxy, binding.Proxy);
+		Assert.Equal(m_worker, binding.Worker);
+		Assert.Equal(binding, desktop_grants.Find(binding.BindingId)!.Binding);
+		Assert.Equal("laptop", desktop_grants.Find(binding.BindingId)!.PeerDeviceId);
+		Assert.Equal("desktop", laptop_grants.Find(binding.BindingId)!.PeerDeviceId);
+
+		var revoked = desktop_grants.Unshare(offered.ShareId);
+		Assert.Equal([binding], revoked);
+		await desktop.RevokeAsync(binding.BindingId, "share_revoked", m_cancel.Token);
+		await WaitUntilAsync(() => laptop_grants.Find(binding.BindingId)?.State == EBindingState.Revoked);
+		Assert.Equal("share_revoked", laptop_grants.Find(binding.BindingId)!.Reason);
+
+		desktop.Drop("laptop");
+		laptop.Drop("desktop");
+		await Task.WhenAll(desktop_serving, laptop_serving);
+	}
+
+	[Fact]
+	public async Task A_revocation_missed_while_disconnected_is_applied_during_resume()
+	{
+		var desktop_grants = new GrantBook();
+		var share = desktop_grants.CreateShare(m_worker, "laptop", "Physics sandbox");
+		var binding = desktop_grants.Bind(share.ShareId, m_proxy);
+		desktop_grants.Unshare(share.ShareId);
+
+		var laptop_grants = new GrantBook();
+		laptop_grants.Adopt(binding, "desktop");
+
+		using var desktop_store = NewStore();
+		using var laptop_store = NewStore();
+		var queued = laptop_store.Append(
+			Make.Envelope(EEnvelopeKind.Task, m_proxy, m_worker, binding.BindingId),
+			"outbound");
+		using var desktop = new PeerRouter(desktop_store, desktop_grants, "desktop");
+		using var laptop = new PeerRouter(laptop_store, laptop_grants, "laptop");
+		var (desktop_link, laptop_link) = await ConnectedPair();
+		var desktop_serving = desktop.ServeAsync(desktop_link, we_dialled: false, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var laptop_serving = laptop.ServeAsync(laptop_link, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		await WaitUntilAsync(() => desktop.Connected && laptop.Connected);
+
+		var record = laptop_grants.Find(binding.BindingId)!;
+		Assert.Equal(EBindingState.Revoked, record.State);
+		Assert.Equal("share_revoked", record.Reason);
+		Assert.Equal(queued.MessageId, Assert.Single(laptop_store.Pending(binding.BindingId, "outbound")).MessageId);
+
+		desktop.Drop("laptop");
+		laptop.Drop("desktop");
+		await Task.WhenAll(desktop_serving, laptop_serving);
+	}
+
+	[Fact]
+	public async Task Knowing_an_offer_id_does_not_let_the_wrong_authenticated_machine_bind_it()
+	{
+		var desktop_grants = new GrantBook();
+		var offered = desktop_grants.CreateShare(m_worker, "shed", "Shed session");
+		var laptop_grants = new GrantBook();
+
+		var (desktop_store, laptop_store, desktop, laptop, desktop_serving, laptop_serving) = await RunningPair(desktop_grants, laptop_grants);
+		using var store1 = desktop_store;
+		using var store2 = laptop_store;
+		using var _ = desktop;
+		using var __ = laptop;
+
+		var error = await Assert.ThrowsAsync<ProtocolException>(
+			() => laptop.BindAsync(offered.ShareId, m_proxy, m_cancel.Token));
+		Assert.Contains("different machine", error.Message);
+		Assert.Empty(desktop_grants.Bindings);
+		Assert.Empty(laptop_grants.Bindings);
+
+		desktop.Drop("laptop");
+		laptop.Drop("desktop");
+		await Task.WhenAll(desktop_serving, laptop_serving);
 	}
 
 	// The reconnect case that matters: work accepted while the peer was away is still owed, and the peer's

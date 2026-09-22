@@ -121,7 +121,7 @@ public sealed class SharingTests : IDisposable
 		var session = await ConnectSession(service, pipe);
 		var share = service.Share(session, "laptop", "Physics sandbox");
 
-		service.Unshare(share.ShareId);
+		await service.UnshareAsync(share.ShareId, m_cancel.Token);
 
 		Assert.Empty(service.Shares);
 	}
@@ -139,7 +139,7 @@ public sealed class SharingTests : IDisposable
 		var message = Make.Envelope(source: binding.Proxy, target: session, binding_id: binding.BindingId, sequence: 0);
 		service.Grants.Authorize(message);
 
-		service.Unshare(share.ShareId);
+		await service.UnshareAsync(share.ShareId, m_cancel.Token);
 
 		Assert.Throws<ProtocolException>(() => service.Grants.Authorize(message));
 	}
@@ -186,7 +186,7 @@ public sealed class SharingTests : IDisposable
 		var share = service.Share(session, "laptop", "Physics sandbox");
 		Assert.Equal(1, Volatile.Read(ref told));
 
-		service.Unshare(share.ShareId);
+		await service.UnshareAsync(share.ShareId, m_cancel.Token);
 		Assert.Equal(2, Volatile.Read(ref told));
 	}
 

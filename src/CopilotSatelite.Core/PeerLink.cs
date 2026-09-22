@@ -5,6 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Collections.Concurrent;
 
 namespace CopilotSatelite.Core;
 
@@ -18,15 +19,52 @@ public sealed record ResumeRequest
 	// The highest sequence held without a gap, per binding. A binding absent from this map is resumed from the
 	// beginning, which is what makes a peer that lost its store recover rather than silently skip work.
 	public required Dictionary<string, long> Watermarks { get; init; }
+
+	// Revocation is authority state rather than message progress. Repeating it on every connection means a
+	// machine that was offline when access was withdrawn still converges before either side replays work.
+	public Dictionary<string, string> Revocations { get; init; } = [];
 }
 
-// A peer link carrying envelopes over an authenticated, pinned TLS connection. It is deliberately ignorant of
-// what the messages mean: admission and execution decisions belong to the session that receives them.
+// The live offers visible to an authenticated peer. The worker identity stays private until the peer binds;
+// the label is the human-facing name and the opaque share id is the authority the bind request names.
+public sealed record PeerOffer(string ShareId, string Label);
+
+public sealed record PeerOffersRequest;
+public sealed record PeerOffersResult(IReadOnlyList<PeerOffer> Offers);
+public sealed record PeerBindRequest(string ShareId, SessionRef Proxy);
+public sealed record PeerRevokeRequest(string BindingId, string Reason);
+public sealed record PeerAcknowledged(string Id);
+public sealed record PeerFailure(string Reason);
+
+// Post-handshake traffic is typed because durable envelopes and live grant negotiation have different
+// semantics. Correlation is required on every frame so concurrent requests cannot consume one another's reply.
+public enum EPeerFrameKind
+{
+	Envelope,
+	Offers,
+	Bind,
+	Revoke,
+	Result,
+	Failure,
+}
+
+public sealed record PeerFrame
+{
+	public required int Version { get; init; }
+	public required EPeerFrameKind Kind { get; init; }
+	public required string CorrelationId { get; init; }
+	public required JsonElement Payload { get; init; }
+}
+
+// A peer link carrying durable envelopes and live grant requests over an authenticated, pinned TLS connection.
+// Admission and execution decisions still belong to the session that receives an envelope.
 public sealed class PeerLink : IDisposable
 {
 	private readonly SslStream m_stream;
 	private readonly StreamReader m_reader;
 	private readonly StreamWriter m_writer;
+	private readonly SemaphoreSlim m_writing = new(1, 1);
+	private readonly ConcurrentDictionary<string, TaskCompletionSource<PeerFrame>> m_pending = new();
 	private ResumeRequest? m_resume;
 
 	private PeerLink(SslStream stream, PairedPeer peer)
@@ -118,17 +156,134 @@ public sealed class PeerLink : IDisposable
 	public async Task SendAsync(Envelope message, CancellationToken cancel)
 	{
 		Protocol.Validate(message);
-		await m_writer.WriteLineAsync(Protocol.Serialize(message).AsMemory(), cancel).ConfigureAwait(false);
+		await SendFrameAsync(Frame(EPeerFrameKind.Envelope, message.MessageId, message), cancel).ConfigureAwait(false);
 	}
 
 	public async Task<Envelope?> ReceiveAsync(CancellationToken cancel)
 	{
+		var frame = await ReceiveFrameAsync(cancel).ConfigureAwait(false);
+		if (frame is null)
+			return null;
+
+		if (frame.Kind != EPeerFrameKind.Envelope)
+			throw new ProtocolException($"Expected an envelope but received a {frame.Kind} peer frame.");
+
+		return Read<Envelope>(frame);
+	}
+
+	// Sends a live peer request and waits for the response consumed by the one read pump. The authenticated link
+	// supplies the caller identity; no device identifier from the request is trusted.
+	public async Task<TResult> RequestAsync<TRequest, TResult>(EPeerFrameKind kind, TRequest request, CancellationToken cancel)
+	{
+		if (kind is not EPeerFrameKind.Offers and not EPeerFrameKind.Bind and not EPeerFrameKind.Revoke)
+			throw new ArgumentOutOfRangeException(nameof(kind), kind, "Only peer request kinds can await a result.");
+
+		var correlation_id = Ids.New();
+		var completion = new TaskCompletionSource<PeerFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+		if (!m_pending.TryAdd(correlation_id, completion))
+			throw new InvalidOperationException("A peer request reused a correlation identifier.");
+
+		try
+		{
+			await SendFrameAsync(Frame(kind, correlation_id, request), cancel).ConfigureAwait(false);
+			var response = await completion.Task.WaitAsync(cancel).ConfigureAwait(false);
+			if (response.Kind == EPeerFrameKind.Failure)
+				throw new ProtocolException(Read<PeerFailure>(response).Reason);
+
+			if (response.Kind != EPeerFrameKind.Result)
+				throw new ProtocolException($"A peer request received an unexpected {response.Kind} response.");
+
+			return Read<TResult>(response);
+		}
+		finally
+		{
+			m_pending.TryRemove(correlation_id, out _);
+		}
+	}
+
+	// The peer session owns the sole read loop and gives result frames back here so request callers can await
+	// them without a second reader racing for bytes from the TLS stream.
+	public void Complete(PeerFrame frame)
+	{
+		if (frame.Kind is not EPeerFrameKind.Result and not EPeerFrameKind.Failure)
+			throw new ArgumentOutOfRangeException(nameof(frame), frame.Kind, "Only result frames complete a peer request.");
+
+		if (m_pending.TryGetValue(frame.CorrelationId, out var completion))
+			completion.TrySetResult(frame);
+	}
+
+	public Task RespondAsync<T>(string correlation_id, T result, CancellationToken cancel)
+	{
+		return SendFrameAsync(Frame(EPeerFrameKind.Result, correlation_id, result), cancel);
+	}
+
+	public Task RefuseAsync(string correlation_id, string reason, CancellationToken cancel)
+	{
+		return SendFrameAsync(Frame(EPeerFrameKind.Failure, correlation_id, new PeerFailure(reason)), cancel);
+	}
+
+	public async Task<PeerFrame?> ReceiveFrameAsync(CancellationToken cancel)
+	{
 		var line = await m_reader.ReadLineAsync(cancel).ConfigureAwait(false);
-		return line is null ? null : Protocol.Deserialize(line);
+		if (line is null)
+			return null;
+
+		PeerFrame? frame;
+		try
+		{
+			frame = JsonSerializer.Deserialize<PeerFrame>(line, Json);
+		}
+		catch (JsonException error)
+		{
+			throw new ProtocolException($"Malformed peer frame: {error.Message}");
+		}
+
+		if (frame is null || frame.Version != Protocol.Version || !Ids.IsId(frame.CorrelationId) || frame.Payload.ValueKind != JsonValueKind.Object)
+			throw new ProtocolException("Malformed peer frame.");
+
+		return frame;
+	}
+
+	private static PeerFrame Frame<T>(EPeerFrameKind kind, string correlation_id, T payload)
+	{
+		return new PeerFrame
+		{
+			Version = Protocol.Version,
+			Kind = kind,
+			CorrelationId = correlation_id,
+			Payload = JsonSerializer.SerializeToElement(payload, Json),
+		};
+	}
+
+	private static T Read<T>(PeerFrame frame)
+	{
+		var value = frame.Payload.Deserialize<T>(Json);
+		return value ?? throw new ProtocolException($"A {frame.Kind} peer frame carried no usable {typeof(T).Name}.");
+	}
+
+	// Replay, ordinary sends, responses, and requests all share one stream. Serializing writes prevents two
+	// complete JSON lines from being interleaved when those paths run concurrently.
+	private async Task SendFrameAsync(PeerFrame frame, CancellationToken cancel)
+	{
+		await m_writing.WaitAsync(cancel).ConfigureAwait(false);
+		try
+		{
+			await m_writer.WriteLineAsync(JsonSerializer.Serialize(frame, Json).AsMemory(), cancel).ConfigureAwait(false);
+		}
+		finally
+		{
+			m_writing.Release();
+		}
 	}
 
 	public void Dispose()
 	{
+		var error = new IOException("The peer link closed before answering the request.");
+		foreach (var completion in m_pending.Values)
+			completion.TrySetException(error);
+
+		m_pending.Clear();
+		m_writing.Dispose();
 		m_reader.Dispose();
 		m_writer.Dispose();
 		m_stream.Dispose();
@@ -150,7 +305,10 @@ public sealed class PeerSession(Store store, GrantBook grants)
 		foreach (var binding_id in binding_ids)
 			watermarks[binding_id] = m_store.HighestContiguous(binding_id, "inbound");
 
-		return new ResumeRequest { Version = Protocol.Version, DeviceId = device_id, Watermarks = watermarks };
+		var revocations = m_grants.Bindings
+			.Where(x => x.State != EBindingState.Active)
+			.ToDictionary(x => x.Binding.BindingId, x => x.Reason ?? x.State.ToString());
+		return new ResumeRequest { Version = Protocol.Version, DeviceId = device_id, Watermarks = watermarks, Revocations = revocations };
 	}
 
 	// Re-sends everything the peer's watermark says it is missing. A binding the peer did not mention is replayed
@@ -175,11 +333,81 @@ public sealed class PeerSession(Store store, GrantBook grants)
 	{
 		while (!cancel.IsCancellationRequested)
 		{
-			var message = await link.ReceiveAsync(cancel).ConfigureAwait(false);
-			if (message is null)
+			var frame = await link.ReceiveFrameAsync(cancel).ConfigureAwait(false);
+			if (frame is null)
 				return;
 
-			await accept(message, cancel).ConfigureAwait(false);
+			switch (frame.Kind)
+			{
+				case EPeerFrameKind.Envelope:
+				{
+					var message = frame.Payload.Deserialize<Envelope>(PeerLink.Json)
+						?? throw new ProtocolException("An envelope frame carried no envelope.");
+					Protocol.Validate(message);
+					await accept(message, cancel).ConfigureAwait(false);
+					break;
+				}
+				case EPeerFrameKind.Offers:
+				{
+					try
+					{
+						_ = frame.Payload.Deserialize<PeerOffersRequest>(PeerLink.Json)
+							?? throw new ProtocolException("An offers frame carried no request.");
+						var offers = m_grants.Shares
+							.Where(x => x.PeerDeviceId == link.Peer.DeviceId)
+							.OrderBy(x => x.Label, StringComparer.OrdinalIgnoreCase)
+							.ThenBy(x => x.ShareId, StringComparer.Ordinal)
+							.Select(x => new PeerOffer(x.ShareId, x.Label))
+							.ToArray();
+						await link.RespondAsync(frame.CorrelationId, new PeerOffersResult(offers), cancel).ConfigureAwait(false);
+					}
+					catch (ProtocolException error)
+					{
+						await link.RefuseAsync(frame.CorrelationId, error.Message, cancel).ConfigureAwait(false);
+					}
+					break;
+				}
+				case EPeerFrameKind.Bind:
+				{
+					try
+					{
+						var request = frame.Payload.Deserialize<PeerBindRequest>(PeerLink.Json)
+							?? throw new ProtocolException("A bind frame carried no request.");
+						var binding = m_grants.Bind(request.ShareId, request.Proxy, link.Peer.DeviceId);
+						await link.RespondAsync(frame.CorrelationId, new BindResult(binding), cancel).ConfigureAwait(false);
+					}
+					catch (ProtocolException error)
+					{
+						await link.RefuseAsync(frame.CorrelationId, error.Message, cancel).ConfigureAwait(false);
+					}
+					break;
+				}
+				case EPeerFrameKind.Revoke:
+				{
+					try
+					{
+						var request = frame.Payload.Deserialize<PeerRevokeRequest>(PeerLink.Json)
+							?? throw new ProtocolException("A revoke frame carried no request.");
+						m_grants.RevokeFromPeer(request.BindingId, link.Peer.DeviceId, request.Reason);
+						await link.RespondAsync(frame.CorrelationId, new PeerAcknowledged(request.BindingId), cancel).ConfigureAwait(false);
+					}
+					catch (ProtocolException error)
+					{
+						await link.RefuseAsync(frame.CorrelationId, error.Message, cancel).ConfigureAwait(false);
+					}
+					break;
+				}
+				case EPeerFrameKind.Result:
+				case EPeerFrameKind.Failure:
+				{
+					link.Complete(frame);
+					break;
+				}
+				default:
+				{
+					throw new ArgumentOutOfRangeException(nameof(frame), frame.Kind, "Unhandled peer frame kind.");
+				}
+			}
 		}
 	}
 

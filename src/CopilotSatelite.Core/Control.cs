@@ -9,6 +9,7 @@ public enum EControlKind
 	// Session to bridge.
 	Share,
 	Unshare,
+	Offers,
 	Bind,
 	Submit,
 	Status,
@@ -35,6 +36,7 @@ public sealed record ControlFrame
 public sealed record ShareRequest(SessionRef Worker, string PeerDeviceId, string Label);
 public sealed record ShareResult(string ShareId);
 public sealed record UnshareRequest(string ShareId);
+public sealed record OffersResult(IReadOnlyList<PeerOffer> Offers);
 public sealed record BindRequest(string ShareId, SessionRef Proxy);
 public sealed record BindResult(Binding Binding);
 

@@ -116,7 +116,7 @@ internal sealed class TrayShell : IDisposable
 
 	// Withdraws an offer. It is confirmed because the other machine may be part way through work that this
 	// stops, and the row it is reached from is a single click away.
-	private void StopSharing(string share_id, string description)
+	private async void StopSharing(string share_id, string description)
 	{
 		var answer = MessageBox.Show(
 			$"Stop sharing \u201c{description}\u201d?\n\nAnything the other machine is doing through it stops, and it has to be shared again before that machine can send more work.",
@@ -126,7 +126,20 @@ internal sealed class TrayShell : IDisposable
 			MessageBoxDefaultButton.Button2);
 
 		if (answer == DialogResult.Yes)
-			m_bridge.Unshare(share_id);
+		{
+			try
+			{
+				await m_bridge.UnshareAsync(share_id);
+			}
+			catch (Exception error)
+			{
+				MessageBox.Show(
+					$"The session was no longer shared locally, but the other machine could not be notified immediately.\n\n{error.Message}",
+					"Copilot Satelite",
+					MessageBoxButtons.OK,
+					MessageBoxIcon.Warning);
+			}
+		}
 
 		Rebuild();
 	}

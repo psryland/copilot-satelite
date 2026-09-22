@@ -68,4 +68,29 @@ public class PeerRevocationTests
 
 		Assert.Equal(EBindingState.Active, m_grants.Find(binding.BindingId)!.State);
 	}
+
+	// A proxy bridge has no copy of the worker's share, so revocation has to follow the authenticated peer
+	// recorded when the returned binding was adopted.
+	[Fact]
+	public void forgetting_a_machine_revokes_a_binding_adopted_from_it()
+	{
+		var binding = new Binding(Ids.New(), Ids.New(), Make.Session(), Make.Session());
+		m_grants.Adopt(binding, "laptop");
+
+		m_grants.RevokePeer("laptop", "machine_forgotten");
+
+		var record = m_grants.Find(binding.BindingId)!;
+		Assert.Equal(EBindingState.Revoked, record.State);
+		Assert.Equal("machine_forgotten", record.Reason);
+	}
+
+	[Fact]
+	public void one_peer_cannot_revoke_a_binding_introduced_by_another()
+	{
+		var binding = new Binding(Ids.New(), Ids.New(), Make.Session(), Make.Session());
+		m_grants.Adopt(binding, "laptop");
+
+		Assert.Throws<ProtocolException>(() => m_grants.RevokeFromPeer(binding.BindingId, "shed", "revoked"));
+		Assert.Equal(EBindingState.Active, m_grants.Find(binding.BindingId)!.State);
+	}
 }

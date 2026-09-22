@@ -43,10 +43,17 @@ const tools = Tools.map(tool => ({
 			case "satelite_status":
 			{
 				const status = await bridge.Request("status", {});
+				const binding = status.bindings.find(candidate => candidate.binding_id === runtime.BindingId);
+				if (runtime.Bound && (!binding || binding.state !== "active"))
+					runtime.Detach();
+
 				return { resultType: "success", textResultForLlm: JSON.stringify(status) };
 			}
 			case "satelite_share":
 			{
+				if (runtime.Role === "proxy")
+					return Refuse("This session is already acting as the proxy for another session and cannot also be shared as a worker.");
+
 				const status = await bridge.Request("status", {});
 				if (!status.device_id)
 					return Refuse("This machine is not paired with another one yet, so there is nobody to share with.");
@@ -66,10 +73,67 @@ const tools = Tools.map(tool => ({
 				runtime.AdoptRole("worker");
 				return { resultType: "success", textResultForLlm: `Shared. The other machine can bind to ${share.share_id}.` };
 			}
+			case "satelite_offers":
+			{
+				if (runtime.Role === "worker")
+					return Refuse("This session is already shared as a worker and cannot also drive another session.");
+
+				const result = await bridge.Request("offers", {});
+				return {
+					resultType: "success",
+					textResultForLlm: result.offers.length === 0
+						? "The paired machine is not currently offering any sessions."
+						: JSON.stringify(result.offers),
+				};
+			}
+			case "satelite_bind":
+			{
+				if (runtime.Role === "worker")
+					return Refuse("This session is already shared as a worker and cannot also drive another session.");
+
+				if (runtime.Bound)
+				{
+					const status = await bridge.Request("status", {});
+					const binding = status.bindings.find(candidate => candidate.binding_id === runtime.BindingId);
+					if (binding?.state === "active")
+						return Refuse("This session is already connected to a session on the other machine.");
+
+					runtime.Detach();
+				}
+
+				// Refreshing immediately before confirmation prevents a stale label or withdrawn offer from
+				// being presented as something the human can still choose.
+				const result = await bridge.Request("offers", {});
+				const offer = result.offers.find(candidate => candidate.share_id === args.share_id);
+				if (!offer)
+					return Refuse("That shared session is no longer being offered.");
+
+				const accepted = await session.ui.confirm(
+					`Connect this session to "${offer.label}" on the paired machine? This session will be able to send it tasks and receive its replies and questions.`);
+				if (!accepted)
+					return { resultType: "rejected", textResultForLlm: "Connection declined." };
+
+				const result_binding = await bridge.Request("bind", {
+					share_id: offer.share_id,
+					proxy: identity.session,
+				});
+				runtime.Attach(result_binding.binding.binding_id, result_binding.binding.worker, "proxy");
+				return { resultType: "success", textResultForLlm: `Connected to "${offer.label}".` };
+			}
 			case "satelite_send":
 			{
 				if (!runtime.Bound)
 					return Refuse("This session is not connected to a session on the other machine yet.");
+
+				const status = await bridge.Request("status", {});
+				const binding = status.bindings.find(candidate => candidate.binding_id === runtime.BindingId);
+				if (!binding || binding.state !== "active")
+				{
+					runtime.Detach();
+					return Refuse(binding?.reason
+						? `This connection is no longer active (${binding.reason}). Bind an offered session before sending more work.`
+						: "This connection is no longer known to the bridge. Bind an offered session before sending more work.");
+				}
 
 				await runtime.Send("task", null, { prompt: args.prompt });
 				return { resultType: "success", textResultForLlm: "Sent. The other session accepting it is not the same as it being done." };
@@ -93,7 +157,15 @@ const link = new BridgeLink(identity);
 link.OnAttach(async client =>
 {
 	bridge = client;
-	client.OnDelivery((message_id, message) => void runtime.Schedule(() => runtime.Deliver(message_id, message)).catch(() => {}));
+	client.OnDelivery((message_id, message) => void runtime.Schedule(() =>
+	{
+		// The worker learns the binding from the first bridge-authorized delivery. Until then the share grants
+		// the peer an opportunity to bind, but there is no counterpart for replies to target.
+		if (!runtime.Bound && runtime.Role === "worker" && message.kind === "task")
+			runtime.Attach(message.binding_id, message.source, "worker");
+
+		return runtime.Deliver(message_id, message);
+	}).catch(() => {}));
 
 	if (runtime === undefined)
 	{

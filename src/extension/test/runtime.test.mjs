@@ -302,3 +302,64 @@ test("adopting the same role twice is not a conflict", () =>
 
 	assert.equal(runtime.Role, "proxy");
 });
+
+// A repeated attach is how a caller can safely recover after losing its acknowledgement without creating a
+// second conversation or changing the peer under work already in flight.
+test("attaching the same binding twice is idempotent", () =>
+{
+	const runtime = new SessionRuntime(FakeSession(), FakeBridge());
+	runtime.Attach("b".repeat(32), Worker, "proxy");
+	runtime.Attach("b".repeat(32), Worker, "proxy");
+
+	assert.equal(runtime.Role, "proxy");
+	assert.equal(runtime.Bound, true);
+});
+
+// Once work has a counterpart, silently replacing it would send later prompts into a different conversation
+// while preserving the first one's task maps and human requests.
+test("an attached session cannot be redirected to another binding", () =>
+{
+	const runtime = new SessionRuntime(FakeSession(), FakeBridge());
+	runtime.Attach("b".repeat(32), Worker, "proxy");
+
+	assert.throws(() => runtime.Attach("c".repeat(32), Worker, "proxy"), /different shared session/);
+	assert.throws(() => runtime.Attach("b".repeat(32), Proxy, "proxy"), /different shared session/);
+});
+
+test("attaching commits an undecided session to the requested role", () =>
+{
+	const runtime = new SessionRuntime(FakeSession(), FakeBridge());
+
+	runtime.Attach("b".repeat(32), Worker, "proxy");
+
+	assert.equal(runtime.Role, "proxy");
+});
+
+test("detaching keeps the role but permits a replacement binding", () =>
+{
+	const runtime = new SessionRuntime(FakeSession(), FakeBridge());
+	runtime.Attach("b".repeat(32), Worker, "proxy");
+
+	runtime.Detach();
+	assert.equal(runtime.Bound, false);
+	assert.equal(runtime.Role, "proxy");
+
+	runtime.Attach("c".repeat(32), Proxy, "proxy");
+	assert.equal(runtime.Bound, true);
+	assert.equal(runtime.BindingId, "c".repeat(32));
+});
+
+test("detaching never carries queued work into a replacement binding", async () =>
+{
+	const failed = FakeBridge({ fail_submit: true });
+	const runtime = new SessionRuntime(FakeSession(), failed, "proxy");
+	runtime.Attach("b".repeat(32), Worker);
+	await assert.rejects(runtime.Send("task", null, { prompt: "for the old worker" }));
+
+	runtime.Detach();
+	runtime.Attach("c".repeat(32), Proxy);
+	const replacement = FakeBridge();
+	await runtime.Rebind(replacement);
+
+	assert.equal(replacement.submitted.length, 0);
+});

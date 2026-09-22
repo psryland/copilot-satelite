@@ -49,6 +49,28 @@ public sealed class Store : IDisposable
 			)
 			""");
 		Execute("create index if not exists idx_messages_pending on messages (binding_id, direction, sequence)");
+		Execute("""
+			create table if not exists shares (
+				share_id text primary key,
+				worker_session_id text not null,
+				worker_instance_id text not null,
+				peer_device_id text not null,
+				label text not null
+			)
+			""");
+		Execute("""
+			create table if not exists bindings (
+				binding_id text primary key,
+				share_id text not null,
+				proxy_session_id text not null,
+				proxy_instance_id text not null,
+				worker_session_id text not null,
+				worker_instance_id text not null,
+				peer_device_id text not null,
+				state text not null,
+				reason text
+			)
+			""");
 	}
 
 	private void Execute(string sql)
@@ -56,6 +78,126 @@ public sealed class Store : IDisposable
 		using var command = m_db.CreateCommand();
 		command.CommandText = sql;
 		command.ExecuteNonQuery();
+	}
+
+	// Shares and bindings survive a tray restart. They are separate from message rows because authority can
+	// exist before any task has been sent and revocation must survive after all related messages are gone.
+	public IReadOnlyList<Share> LoadShares()
+	{
+		lock (m_lock)
+		{
+			using var command = m_db.CreateCommand();
+			command.CommandText = "select share_id, worker_session_id, worker_instance_id, peer_device_id, label from shares";
+			using var reader = command.ExecuteReader();
+			var shares = new List<Share>();
+			while (reader.Read())
+			{
+				shares.Add(new Share(
+					reader.GetString(0),
+					new SessionRef(reader.GetString(1), reader.GetString(2)),
+					reader.GetString(3),
+					reader.GetString(4)));
+			}
+			return shares;
+		}
+	}
+
+	public IReadOnlyList<BindingRecord> LoadBindings()
+	{
+		lock (m_lock)
+		{
+			using var command = m_db.CreateCommand();
+			command.CommandText = """
+				select binding_id, share_id, proxy_session_id, proxy_instance_id,
+				       worker_session_id, worker_instance_id, peer_device_id, state, reason
+				from bindings
+				""";
+			using var reader = command.ExecuteReader();
+			var bindings = new List<BindingRecord>();
+			while (reader.Read())
+			{
+				var binding = new Binding(
+					reader.GetString(0),
+					reader.GetString(1),
+					new SessionRef(reader.GetString(2), reader.GetString(3)),
+					new SessionRef(reader.GetString(4), reader.GetString(5)));
+				bindings.Add(new BindingRecord(
+					binding,
+					reader.GetString(6),
+					Enum.Parse<EBindingState>(reader.GetString(7)),
+					reader.IsDBNull(8) ? null : reader.GetString(8)));
+			}
+			return bindings;
+		}
+	}
+
+	public void SaveShare(Share share)
+	{
+		lock (m_lock)
+		{
+			using var command = m_db.CreateCommand();
+			command.CommandText = """
+				insert into shares (share_id, worker_session_id, worker_instance_id, peer_device_id, label)
+				values ($id, $worker_session, $worker_instance, $peer, $label)
+				on conflict(share_id) do update set
+					worker_session_id = excluded.worker_session_id,
+					worker_instance_id = excluded.worker_instance_id,
+					peer_device_id = excluded.peer_device_id,
+					label = excluded.label
+				""";
+			command.Parameters.AddWithValue("$id", share.ShareId);
+			command.Parameters.AddWithValue("$worker_session", share.Worker.SessionId);
+			command.Parameters.AddWithValue("$worker_instance", share.Worker.InstanceId);
+			command.Parameters.AddWithValue("$peer", share.PeerDeviceId);
+			command.Parameters.AddWithValue("$label", share.Label);
+			command.ExecuteNonQuery();
+		}
+	}
+
+	public void RemoveShare(string share_id)
+	{
+		lock (m_lock)
+		{
+			using var command = m_db.CreateCommand();
+			command.CommandText = "delete from shares where share_id = $id";
+			command.Parameters.AddWithValue("$id", share_id);
+			command.ExecuteNonQuery();
+		}
+	}
+
+	public void SaveBinding(BindingRecord record)
+	{
+		lock (m_lock)
+		{
+			using var command = m_db.CreateCommand();
+			command.CommandText = """
+				insert into bindings (
+					binding_id, share_id, proxy_session_id, proxy_instance_id,
+					worker_session_id, worker_instance_id, peer_device_id, state, reason)
+				values (
+					$id, $share, $proxy_session, $proxy_instance,
+					$worker_session, $worker_instance, $peer, $state, $reason)
+				on conflict(binding_id) do update set
+					share_id = excluded.share_id,
+					proxy_session_id = excluded.proxy_session_id,
+					proxy_instance_id = excluded.proxy_instance_id,
+					worker_session_id = excluded.worker_session_id,
+					worker_instance_id = excluded.worker_instance_id,
+					peer_device_id = excluded.peer_device_id,
+					state = excluded.state,
+					reason = excluded.reason
+				""";
+			command.Parameters.AddWithValue("$id", record.Binding.BindingId);
+			command.Parameters.AddWithValue("$share", record.Binding.ShareId);
+			command.Parameters.AddWithValue("$proxy_session", record.Binding.Proxy.SessionId);
+			command.Parameters.AddWithValue("$proxy_instance", record.Binding.Proxy.InstanceId);
+			command.Parameters.AddWithValue("$worker_session", record.Binding.Worker.SessionId);
+			command.Parameters.AddWithValue("$worker_instance", record.Binding.Worker.InstanceId);
+			command.Parameters.AddWithValue("$peer", record.PeerDeviceId);
+			command.Parameters.AddWithValue("$state", record.State.ToString());
+			command.Parameters.AddWithValue("$reason", (object?)record.Reason ?? DBNull.Value);
+			command.ExecuteNonQuery();
+		}
 	}
 
 	// Enqueue is the only way work enters the outbox, and it commits before returning so a caller that sees

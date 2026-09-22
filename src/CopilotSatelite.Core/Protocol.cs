@@ -96,7 +96,7 @@ public sealed class ProtocolException(string message) : Exception(message);
 public static class Protocol
 {
 	// Bumped only for a wire-incompatible change. A peer announcing a different version is refused, not guessed at.
-	public const int Version = 1;
+	public const int Version = 2;
 
 	// Bounds are part of the contract so a peer cannot exhaust local storage with one oversized frame.
 	public const int MaxPayloadBytes = 64 * 1024;

@@ -22,16 +22,18 @@ Sharing is two-sided and explicit:
 
 1. The machine that owns the work creates a **share** for one of its sessions, naming the peer
    device that may use it.
-2. The peer **binds** one of its own sessions to that share, producing a **binding** — the
-   identity of the conversation.
-3. The owning machine now holds the binding; the peer must **adopt** it before it can authorize
-   anything that arrives under it.
+2. The authenticated peer asks the owning bridge to **bind** one of its own sessions to that
+   share. The owning bridge verifies that the share belongs to that peer and creates the
+   **binding** — the identity of the conversation.
+3. The peer **adopts** that exact binding, recording the authenticated machine that introduced it
+   before authorizing anything that arrives under it.
 
-Adoption exists because only the binding side originally held the record. Re-adopting the same
-binding is how a reconnect resumes rather than forking the conversation, so it is idempotent. It
-refuses to redefine a known binding identity with different participants, and it enforces the
-same exclusivity as binding does: one worker session has one proxy, or two orchestrators could
-drive the same session without either seeing the other.
+Adoption gives both ends the same authority record while leaving the worker bridge as its only
+creator. Re-adopting the same binding is how a reconnect resumes rather than forking the
+conversation, so it is idempotent. It refuses to redefine a known binding identity with different
+participants or an introducing peer, and it enforces the same exclusivity as binding does: one
+worker session has one proxy, or two orchestrators could drive the same session without either
+seeing the other.
 
 Direction is part of authorization, not a convention. Work flows proxy to worker; replies, status
 and requests for a human flow worker to proxy; a decision answers a request and so flows proxy to
@@ -53,9 +55,10 @@ Every message is recorded durably before it is sent, and carries a per-binding, 
 sequence number.
 
 On reconnect each side sends a **resume request** describing, for every binding, the highest
-sequence it has received *contiguously*. Contiguous is the important word: a gap means everything
-after the gap is treated as not received, so nothing is skipped on the strength of a later
-arrival. The peer replays only what follows that watermark.
+sequence it has received *contiguously*, together with any bindings it has revoked. Contiguous is
+the important word: a gap means everything after the gap is treated as not received, so nothing
+is skipped on the strength of a later arrival. Revocations are applied first, then the peer
+replays only what follows each surviving watermark.
 
 Replay deliberately excludes messages that are invalidated by a replaced generation, revoked, or
 of unknown outcome (below). A receiver also suppresses duplicates by message id, but that is a
@@ -323,6 +326,8 @@ is not connected has no generation that can be handed work.
 
 Withdrawing an offer fences the bindings derived from it. Stopping new bindings would not be
 enough, because a machine part way through a task would carry on with authority that is gone.
+The revocation is sent to a connected peer immediately. If the peer is away, the revoked binding
+is included in the next resume exchange and is applied before any replay.
 
 Forgetting a machine takes away everything offered to it. Leaving the offers would mean pairing
 the machine again silently restored access that had been deliberately withdrawn.
@@ -338,6 +343,21 @@ them apart.
 
 An offer to a machine that is no longer listed names the identifier rather than inventing a name.
 Such a row should not exist, and making it recognisable is better than making it plausible.
+
+Offers and bindings survive the tray application restarting. They are authority records, not
+session UI state, so forgetting them while the extension reconnects would either strand an active
+conversation or allow old traffic to be mistaken for a new grant.
+
+The paired machine lists offers over its authenticated peer connection. The owning bridge filters
+that list by the authenticated device identity and creates the binding itself; a session cannot
+gain access by supplying a share identifier it learned elsewhere. The proxy extension asks for
+human confirmation before requesting the binding, then attaches its existing session to exactly
+the binding the worker bridge returned.
+
+If that binding is later revoked, the proxy bridge refuses it immediately. On its next status,
+bind, or send operation the extension detaches the stale transport state and may bind the same
+existing proxy session to another offer. Its proxy role is retained, and no queued work or task
+correlation from the old binding is carried into the replacement.
 
 ## What is still unproven
 

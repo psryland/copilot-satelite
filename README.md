@@ -22,7 +22,8 @@ The same application runs on both machines. Neither is a server.
   user's own profile, and runs the bridge while it sits in the notification area. See
   [`docs/installing.md`](docs/installing.md).
 - **Sharing.** A connected session can be offered to a paired machine from the tray menu under a
-  name the other end displays, and the offer can be withdrawn.
+  name the other end displays. An existing session there can discover and bind the offer with
+  explicit human confirmation, send work, and converge withdrawal live or after reconnect.
 
 [`docs/bridge.md`](docs/bridge.md) records the rules all of this enforces, and why.
 
