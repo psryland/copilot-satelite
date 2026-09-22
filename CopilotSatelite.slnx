@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/CopilotSatelite.Core/CopilotSatelite.Core.csproj" />
+    <Project Path="src/CopilotSatelite.Setup/CopilotSatelite.Setup.csproj" />
     <Project Path="src/CopilotSatelite.Tray/CopilotSatelite.Tray.csproj" />
   </Folder>
   <Folder Name="/tests/">

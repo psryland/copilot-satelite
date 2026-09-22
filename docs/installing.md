@@ -2,31 +2,33 @@
 
 Copilot Satelite installs into your own user profile. There is nothing to elevate, nothing is
 shared with other accounts on the machine, and nothing is written outside two folders and one
-registry value. The download is also the installer: it is the same application either way.
+registry value. The single setup executable contains the complete application and session
+extension, so there are no adjacent files to unpack or keep together.
 
 Install it on **both** machines. They are identical; neither is a server.
 
 ## Installing
 
-1. Build the package, or take one that was built earlier:
+1. Build the setup executable, or take one that was built earlier:
 
    ```powershell
    dotnet script tools/Publish.csx
    ```
 
-   This writes `artifacts/CopilotSatelite-win-x64.zip`. It is self-contained, so .NET does not
-   need to be installed on the machine that runs it.
+   This writes `artifacts/CopilotSatelite-Setup.exe`. It is self-contained, so .NET does not need
+   to be installed on the machine that runs it.
 
-2. Unpack the zip somewhere temporary and run:
+2. Run:
 
    ```powershell
-   .\CopilotSatelite.exe --install
+   .\CopilotSatelite-Setup.exe
    ```
 
 3. Answer the two questions: whether to install, and whether to start at sign-in.
 
-The application is copied to `%LOCALAPPDATA%\Programs\CopilotSatelite`, and you can delete the
-folder you unpacked afterwards.
+Setup extracts its embedded payload to a unique temporary directory, runs the existing installer,
+waits for it to finish, and removes the temporary files. The application is copied to
+`%LOCALAPPDATA%\Programs\CopilotSatelite`.
 
 ### Windows will warn you
 
@@ -46,8 +48,8 @@ An update keeps whatever you chose; it does not ask again and does not turn itse
 
 ## Updating
 
-Run `--install` from a newer unpacked copy. It replaces the installed files and keeps the version
-it replaced, so an update that turns out not to work can be undone:
+Run a newer `CopilotSatelite-Setup.exe`. It replaces the installed files and keeps the version it
+replaced, so an update that turns out not to work can be undone:
 
 ```powershell
 %LOCALAPPDATA%\Programs\CopilotSatelite\CopilotSatelite.exe --rollback

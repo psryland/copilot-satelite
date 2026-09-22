@@ -1,8 +1,8 @@
 #!/usr/bin/env dotnet-script
 // Builds the download a user installs from.
 //
-// The result is one folder containing the application and the session extension. Running the application in
-// that folder with --install copies it into the user's profile; there is no separate installer program.
+// The result is one setup executable containing the application and session extension. It extracts the
+// payload temporarily and delegates to the application's existing per-user installer.
 //
 //   dotnet script tools/Publish.csx
 
@@ -14,11 +14,22 @@ if (!File.Exists(Path.Combine(root, "CopilotSatelite.slnx")))
 	throw new Exception("Run this from the root of the repository.");
 
 var staging = Path.Combine(root, "artifacts", "publish");
-var package = Path.Combine(root, "artifacts", "CopilotSatelite-win-x64.zip");
+var setup_staging = Path.Combine(root, "artifacts", "setup");
+var payload = Path.Combine(root, "artifacts", "CopilotSatelite-payload.zip");
+var package = Path.Combine(root, "artifacts", "CopilotSatelite-Setup.exe");
+var legacy_package = Path.Combine(root, "artifacts", "CopilotSatelite-win-x64.zip");
 
 // A previous run's files must not survive into this one, or the package would contain a mixture of versions.
 if (Directory.Exists(staging))
 	Directory.Delete(staging, recursive: true);
+if (Directory.Exists(setup_staging))
+	Directory.Delete(setup_staging, recursive: true);
+if (File.Exists(payload))
+	File.Delete(payload);
+if (File.Exists(package))
+	File.Delete(package);
+if (File.Exists(legacy_package))
+	File.Delete(legacy_package);
 
 Run("dotnet", string.Join(" ",
 	"publish", "src/CopilotSatelite.Tray/CopilotSatelite.Tray.csproj",
@@ -27,6 +38,7 @@ Run("dotnet", string.Join(" ",
 	"--self-contained", "true",
 	"-p:PublishSingleFile=true",
 	"-p:IncludeNativeLibrariesForSelfExtract=true",
+	"-p:EnableCompressionInSingleFile=true",
 	"-p:DebugType=none",
 	$"-o \"{staging}\""));
 
@@ -40,14 +52,41 @@ var application = Path.Combine(staging, "CopilotSatelite.exe");
 if (!File.Exists(application))
 	throw new Exception($"The application is missing from the published output: {application}");
 
-if (File.Exists(package))
-	File.Delete(package);
+try
+{
+	// The setup project embeds this archive as a resource, leaving no adjacent files for the user to manage.
+	ZipFile.CreateFromDirectory(staging, payload, CompressionLevel.Optimal, includeBaseDirectory: false);
+	Run("dotnet", string.Join(" ",
+		"publish", "src/CopilotSatelite.Setup/CopilotSatelite.Setup.csproj",
+		"-c", "Release",
+		"-r", "win-x64",
+		"--self-contained", "true",
+		"-p:PublishSingleFile=true",
+		"-p:IncludeNativeLibrariesForSelfExtract=true",
+		"-p:EnableCompressionInSingleFile=true",
+		"-p:DebugType=none",
+		$"-p:PayloadPath=\"{payload}\"",
+		$"-o \"{setup_staging}\""));
 
-ZipFile.CreateFromDirectory(staging, package, CompressionLevel.Optimal, includeBaseDirectory: false);
+	var built = Path.Combine(setup_staging, "CopilotSatelite-Setup.exe");
+	if (!File.Exists(built))
+		throw new Exception($"The setup executable is missing from the published output: {built}");
+
+	File.Copy(built, package);
+	Run(package, "--verify");
+}
+finally
+{
+	// The archive is an intermediate embedded into Setup.exe, not a second distributable.
+	if (File.Exists(payload))
+		File.Delete(payload);
+	if (Directory.Exists(setup_staging))
+		Directory.Delete(setup_staging, recursive: true);
+}
 
 var size = new FileInfo(package).Length / (1024.0 * 1024.0);
 Console.WriteLine($"Packaged {package} ({size:0.0} MB)");
-Console.WriteLine("This build is not signed, so Windows will warn that the publisher is unknown the first time it runs.");
+Console.WriteLine("This setup is not signed, so Windows will warn that the publisher is unknown the first time it runs.");
 
 void Run(string file, string arguments)
 {
