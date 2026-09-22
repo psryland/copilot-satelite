@@ -14,8 +14,7 @@ public sealed record MachineIdentity(string DeviceId, string DisplayName, X509Ce
 
 // Keeps this machine's identity and the machines it has paired with on disk. A ceremony that had to be repeated
 // after every restart would not be worth performing, so both are written as soon as they change.
-public sealed class MachineStore
-{
+public sealed class MachineStore{
 	private readonly string m_folder;
 
 	public MachineStore(string folder)

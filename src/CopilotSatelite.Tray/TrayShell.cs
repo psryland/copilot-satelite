@@ -109,11 +109,36 @@ internal sealed class TrayShell : IDisposable
 		{
 			using var window = new AddMachineForm(m_identity);
 			window.ShowDialog();
+
+			// The window reports what was agreed rather than writing it, so that the decision to keep a machine
+			// is made in one place.
+			if (window.Added != null)
+				Remember(window.Added);
 		}
 		finally
 		{
 			m_adding = false;
 			Rebuild();
+		}
+	}
+
+	private void Remember(PairedPeer added)
+	{
+		var kept = MachineBook.With(m_peers, added);
+		try
+		{
+			m_store.SavePeers(kept);
+			m_peers = [.. kept];
+		}
+		catch (MachineStoreException error)
+		{
+			// A pairing that cannot be written down would be forgotten at the next restart, and silently
+			// keeping it in memory would make that look like the machine had un-paired itself.
+			MessageBox.Show(
+				$"\u201c{added.DisplayName}\u201d was paired, but could not be saved.\n\n{error.Message}",
+				"Copilot Satelite",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Warning);
 		}
 	}
 }
