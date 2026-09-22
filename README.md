@@ -48,14 +48,15 @@ dotnet test -c Debug
 
 Targets .NET 10 on Windows.
 
-To build the package a user installs from:
+To build the single setup executable a user runs:
 
 ```powershell
 dotnet script tools/Publish.csx
 ```
 
-`tools/RehearseInstall.csx` then exercises a whole install, update, rollback and removal against
-that package in a temporary folder, without touching your own installation or the registry.
+This writes `artifacts\CopilotSatelite-Setup.exe`. `tools/RehearseInstall.csx` then exercises a
+whole install, update, rollback and removal against its unpacked payload in a temporary folder,
+without touching your own installation or the registry.
 
 ## What one machine cannot establish
 
