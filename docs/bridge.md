@@ -163,6 +163,12 @@ and would refuse it, and there is no way to tell that apart from a bridge that i
 listening yet, so the session stops guessing and names itself instead. It gives up only after the
 retries are exhausted, which means the tray application is not running at all.
 
+The very first connection is treated as a reconnection that has already failed once. The tray
+application is not a startup service, so a session more often than not starts before the bridge
+exists, and that must leave the session working and waiting rather than failing its extension.
+Nothing the session produces can leave the machine until the bridge is there, but the session
+itself is unaffected.
+
 ## Exporting progress
 
 A remote human is shown tool *names* and a running count, and nothing else. Arguments, results,
