@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Duplex } from "node:stream";
+import { BridgeClient, BridgeRefusal } from "../bridge-client.mjs";
+
+// A stand-in for the pipe. Writes are captured so a test can assert what actually crossed it, and lines can be
+// pushed back to simulate the bridge answering.
+function FakeSocket()
+{
+	const socket = new Duplex({
+		read() {},
+		write(chunk, encoding, done) { socket.written.push(chunk.toString()); done(); },
+	});
+	socket.written = [];
+	socket.Answer = frame => socket.push(`${JSON.stringify(frame)}\n`);
+	return socket;
+}
+
+function Sent(socket, index = 0)
+{
+	return JSON.parse(socket.written[index]);
+}
+
+// Waits for the client's reader to catch up rather than assuming a pushed line has already been processed.
+function Settle()
+{
+	return new Promise(resolve => setImmediate(resolve));
+}
+
+test("a request carries the caller's payload and its own correlation identifier", async () =>
+{
+	const socket = FakeSocket();
+	const client = new BridgeClient(socket);
+
+	const pending = client.Request("submit", { kind: "task" });
+	const frame = Sent(socket);
+
+	assert.equal(frame.kind, "submit");
+	assert.deepEqual(frame.payload, { kind: "task" });
+	assert.match(frame.correlation_id, /^[0-9a-f]{32}$/);
+
+	socket.Answer({ version: 1, kind: "result", correlation_id: frame.correlation_id, payload: { message_id: "x" } });
+	assert.deepEqual(await pending, { message_id: "x" });
+});
+
+// A delivery is unsolicited and can land at any moment. Matching answers by correlation identifier is what
+// keeps one from being mistaken for the reply a caller is waiting on.
+test("a delivery arriving mid-request does not answer the request", async () =>
+{
+	const socket = FakeSocket();
+	const client = new BridgeClient(socket);
+	const delivered = [];
+	client.OnDelivery((message_id, message) => { delivered.push({ message_id, message }); });
+
+	const pending = client.Request("status", {});
+	const correlation_id = Sent(socket).correlation_id;
+
+	socket.Answer({ version: 1, kind: "delivery", correlation_id: "d".repeat(32), payload: { message: { kind: "task" } } });
+	await Settle();
+
+	assert.equal(delivered.length, 1);
+	assert.equal(delivered[0].message_id, "d".repeat(32));
+
+	socket.Answer({ version: 1, kind: "result", correlation_id, payload: { peer_connected: true } });
+	assert.deepEqual(await pending, { peer_connected: true });
+});
+
+// A refusal is about one request. The connection stays usable so the session can say which request failed and
+// then carry on.
+test("a refusal rejects only its own request and leaves the connection usable", async () =>
+{
+	const socket = FakeSocket();
+	const client = new BridgeClient(socket);
+
+	const refused = client.Request("submit", {});
+	socket.Answer({ version: 1, kind: "failure", correlation_id: Sent(socket).correlation_id, payload: { reason: "There is no such binding." } });
+
+	await assert.rejects(refused, error => error instanceof BridgeRefusal && /no such binding/.test(error.message));
+
+	const next = client.Request("status", {});
+	socket.Answer({ version: 1, kind: "result", correlation_id: Sent(socket, 1).correlation_id, payload: { peer_connected: false } });
+	assert.deepEqual(await next, { peer_connected: false });
+});
+
+// A caller left awaiting an answer that can never come would hang, which is worse than being told the bridge
+// has gone.
+test("losing the connection fails everything still waiting", async () =>
+{
+	const socket = FakeSocket();
+	const client = new BridgeClient(socket);
+	const closed = [];
+	client.OnClosed(error => closed.push(error));
+
+	const first = client.Request("submit", {});
+	const second = client.Request("status", {});
+
+	// The expectations are attached before the connection drops, because the client fails pending requests the
+	// moment it learns of the close and an assertion made afterwards would race that.
+	const both = Promise.all([assert.rejects(first), assert.rejects(second)]);
+	socket.destroy();
+	await both;
+	await Settle();
+
+	assert.equal(closed.length, 1);
+	await assert.rejects(client.Request("status", {}), /closed/);
+});
+
+// A frame this client cannot read is not evidence about any particular request, so it must not be treated as
+// an answer to one.
+test("an unreadable frame does not answer a pending request", async () =>
+{
+	const socket = FakeSocket();
+	const client = new BridgeClient(socket);
+
+	const pending = client.Request("status", {});
+	socket.push("this is not json\n");
+	await Settle();
+
+	let settled = false;
+	void pending.then(() => { settled = true; }, () => { settled = true; });
+	await Settle();
+	assert.equal(settled, false);
+
+	socket.Answer({ version: 1, kind: "result", correlation_id: Sent(socket).correlation_id, payload: { ok: true } });
+	assert.deepEqual(await pending, { ok: true });
+});
+
+test("an outcome is correlated by the message it is about", () =>
+{
+	const socket = FakeSocket();
+	const client = new BridgeClient(socket);
+
+	client.Report("d".repeat(32), "admitted", "runtime-9");
+
+	const frame = Sent(socket);
+	assert.equal(frame.kind, "result");
+	assert.equal(frame.correlation_id, "d".repeat(32));
+	assert.deepEqual(frame.payload, { state: "admitted", runtime_message_id: "runtime-9" });
+});

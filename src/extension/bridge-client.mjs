@@ -1,0 +1,170 @@
+import { connect } from "node:net";
+import { randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
+
+// The protocol version this client speaks. A bridge on a different version refuses the frame rather than
+// guessing at its meaning, so a mismatch is reported instead of half-working.
+export const Version = 1;
+
+export function NewId()
+{
+	return randomUUID().replaceAll("-", "");
+}
+
+// A failure the bridge reported for a specific request. It is distinguished from a transport error because the
+// connection is still usable: the session can tell its user which request was refused and why.
+export class BridgeRefusal extends Error
+{
+	constructor(reason)
+	{
+		super(reason);
+		this.name = "BridgeRefusal";
+	}
+}
+
+// The session's end of the local control connection. The bridge learns which session this is from the one-time
+// bootstrap token presented on connect, so nothing sent afterwards needs to name the session, and nothing that
+// did could be believed.
+export class BridgeClient
+{
+	constructor(socket)
+	{
+		this.m_socket = socket;
+		this.m_pending = new Map();
+		this.m_on_delivery = null;
+		this.m_on_closed = null;
+		this.m_closed = false;
+
+		// Frames are newline-delimited JSON, so the reader is what bounds a frame rather than however much this
+		// client is willing to buffer.
+		this.m_lines = createInterface({ input: socket, crlfDelay: Infinity });
+		this.m_lines.on("line", line => this.Receive(line));
+		socket.on("close", () => this.Closed(new Error("The bridge closed the connection.")));
+		socket.on("error", error => this.Closed(error));
+	}
+
+	// Connects and presents the single-use bootstrap token. The token proves which session this is; the pipe's
+	// ACL only proves the connection comes from this account.
+	static Connect(pipe_name, token)
+	{
+		return new Promise((resolve, reject) =>
+		{
+			const socket = connect(`\\\\.\\pipe\\${pipe_name}`);
+			socket.once("error", reject);
+			socket.once("connect", () =>
+			{
+				socket.removeListener("error", reject);
+				socket.write(`${token}\n`);
+				resolve(new BridgeClient(socket));
+			});
+		});
+	}
+
+	OnDelivery(handler)
+	{
+		this.m_on_delivery = handler;
+	}
+
+	OnClosed(handler)
+	{
+		this.m_on_closed = handler;
+	}
+
+	// Sends a request and resolves with its result. Replies are matched by correlation identifier because an
+	// unsolicited delivery can arrive between a request and its answer.
+	Request(kind, payload)
+	{
+		const correlation_id = NewId();
+		return new Promise((resolve, reject) =>
+		{
+			if (this.m_closed)
+			{
+				reject(new Error("The bridge connection is closed."));
+				return;
+			}
+
+			this.m_pending.set(correlation_id, { resolve, reject });
+			this.Write({ version: Version, kind, correlation_id, payload });
+		});
+	}
+
+	// Reports what this session's runtime did with a delivery. The correlation identifier is the message, so the
+	// outcome names that specific delivery and cannot be mistaken for another.
+	Report(message_id, state, runtime_message_id = null, detail = null)
+	{
+		this.Write({
+			version: Version, kind: "result", correlation_id: message_id,
+			payload: { state, runtime_message_id: runtime_message_id ?? undefined, detail: detail ?? undefined },
+		});
+	}
+
+	Write(frame)
+	{
+		this.m_socket.write(`${JSON.stringify(frame)}\n`);
+	}
+
+	Receive(line)
+	{
+		let frame;
+		try
+		{
+			frame = JSON.parse(line);
+		}
+		catch
+		{
+			// A frame this client cannot parse is not evidence about any particular request, so no pending
+			// request is failed by it.
+			return;
+		}
+
+		switch (frame.kind)
+		{
+			case "delivery":
+			{
+				void this.m_on_delivery?.(frame.correlation_id, frame.payload.message);
+				return;
+			}
+			case "result":
+			case "failure":
+			{
+				const pending = this.m_pending.get(frame.correlation_id);
+				if (!pending)
+					return;
+
+				this.m_pending.delete(frame.correlation_id);
+				if (frame.kind === "failure")
+					pending.reject(new BridgeRefusal(frame.payload.reason));
+				else
+					pending.resolve(frame.payload);
+
+				return;
+			}
+			default:
+			{
+				return;
+			}
+		}
+	}
+
+	// Every request still waiting is failed when the connection goes, because none of them can ever be answered
+	// now and a caller left awaiting one would hang instead of reporting the outage.
+	Closed(error)
+	{
+		if (this.m_closed)
+			return;
+
+		this.m_closed = true;
+		for (const pending of this.m_pending.values())
+			pending.reject(error);
+
+		this.m_pending.clear();
+		this.m_on_closed?.(error);
+	}
+
+	Dispose()
+	{
+		this.Closed(new Error("The session closed the bridge connection."));
+		this.m_lines.close();
+		this.m_socket.destroy();
+	}
+}

@@ -17,6 +17,12 @@ internal static class Make
 		return new SessionRef(Ids.New(), Ids.New());
 	}
 
+	// Stands in for a real SHA-256 over what a human was shown, which is twice the length of an identifier.
+	public static string Hash()
+	{
+		return Ids.New() + Ids.New();
+	}
+
 	public static Envelope Envelope(
 		EEnvelopeKind kind = EEnvelopeKind.Task,
 		SessionRef? source = null,
@@ -39,7 +45,7 @@ internal static class Make
 			Sequence = sequence,
 			Payload = payload ?? Payload(),
 			TaskId = task_id ?? (needs_task ? Ids.New() : null),
-			Decision = decision ?? (kind == EEnvelopeKind.Decision ? new DecisionRef(Ids.New(), Ids.New()) : null),
+			Decision = decision ?? (kind == EEnvelopeKind.Decision ? new DecisionRef(Ids.New(), Hash()) : null),
 		};
 	}
 }
@@ -101,7 +107,16 @@ public class ProtocolTests
 	[Fact]
 	public void Only_a_decision_may_carry_a_runtime_request_reference()
 	{
-		var message = Make.Envelope(EEnvelopeKind.Reply) with { Decision = new DecisionRef(Ids.New(), Ids.New()) };
+		var message = Make.Envelope(EEnvelopeKind.Reply) with { Decision = new DecisionRef(Ids.New(), Make.Hash()) };
+		Assert.Throws<ProtocolException>(() => Protocol.Validate(message));
+	}
+
+	// The extension computes this hash in another language, so its shape is a contract between the two. An
+	// identifier-length value would mean something other than a full SHA-256 was sent.
+	[Fact]
+	public void A_decision_whose_revision_is_not_a_full_hash_is_refused()
+	{
+		var message = Make.Envelope(EEnvelopeKind.Decision) with { Decision = new DecisionRef(Ids.New(), Ids.New()) };
 		Assert.Throws<ProtocolException>(() => Protocol.Validate(message));
 	}
 

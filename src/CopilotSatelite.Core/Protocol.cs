@@ -81,6 +81,13 @@ public static class Ids
 	{
 		return Guid.NewGuid().ToString("N");
 	}
+
+	// A content hash is not an identifier: it is SHA-256 over what the human was shown, so it is twice as long
+	// and is checked against its own rule rather than being squeezed into the identifier shape.
+	public static bool IsHash(string? value)
+	{
+		return value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
+	}
 }
 
 // Rejecting a bad envelope loudly is a requirement: silently dropping data would look like a delivered message.
@@ -182,7 +189,7 @@ public static class Protocol
 		if (message.Decision is null)
 			return;
 
-		if (!Ids.IsId(message.Decision.RuntimeRequestId) || !Ids.IsId(message.Decision.RequestHash))
+		if (!Ids.IsId(message.Decision.RuntimeRequestId) || !Ids.IsHash(message.Decision.RequestHash))
 			throw new ProtocolException("A decision must name the runtime request and the exact revision shown to the human.");
 	}
 
