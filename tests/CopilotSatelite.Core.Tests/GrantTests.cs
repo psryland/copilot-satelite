@@ -110,6 +110,62 @@ public class GrantTests
 	}
 
 	[Fact]
+	public void An_adopted_binding_lets_the_receiving_machine_authorize_work_the_peer_created()
+	{
+		var peer = new GrantBook();
+		var binding = Bind();
+
+		peer.Adopt(binding);
+
+		peer.Authorize(Make.Envelope(EEnvelopeKind.Task, m_proxy, m_worker, binding.BindingId));
+	}
+
+	[Fact]
+	public void Adopting_a_known_binding_again_is_how_a_reconnect_re_establishes_it()
+	{
+		var peer = new GrantBook();
+		var binding = Bind();
+
+		peer.Adopt(binding);
+		peer.Adopt(binding);
+
+		Assert.Single(peer.Bindings);
+	}
+
+	[Fact]
+	public void A_binding_identity_cannot_be_redefined_to_name_different_participants()
+	{
+		var peer = new GrantBook();
+		var binding = Bind();
+		peer.Adopt(binding);
+
+		var impostor = binding with { Proxy = Make.Session() };
+
+		Assert.Throws<ProtocolException>(() => peer.Adopt(impostor));
+	}
+
+	[Fact]
+	public void Adoption_cannot_be_used_to_attach_a_second_proxy_to_an_already_bound_session()
+	{
+		var peer = new GrantBook();
+		peer.Adopt(Bind());
+
+		var rival = new Binding(Ids.New(), Ids.New(), Make.Session(), m_worker);
+
+		Assert.Throws<ProtocolException>(() => peer.Adopt(rival));
+	}
+
+	[Fact]
+	public void A_binding_naming_a_malformed_session_is_refused_before_it_is_recorded()
+	{
+		var peer = new GrantBook();
+		var binding = new Binding(Ids.New(), Ids.New(), new SessionRef("not-an-id", "also-not"), m_worker);
+
+		Assert.Throws<ProtocolException>(() => peer.Adopt(binding));
+		Assert.Empty(peer.Bindings);
+	}
+
+	[Fact]
 	public void Normal_traffic_flows_in_both_directions_once_bound()
 	{
 		var binding = Bind();
