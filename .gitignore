@@ -1,6 +1,7 @@
 **/bin/
 **/obj/
 **/node_modules/
+.vs/
 .spike-state/
 spike/extension/config.json
 *.user
