@@ -6,7 +6,8 @@ export function RequestHash(type, data)
 	return createHash("sha256").update(JSON.stringify({ type, data })).digest("hex");
 }
 
-// Only ordinary forms/questions and one-shot approvals are in this disposable spike.
+// Builds the form shown to the remote human. Only ordinary questions, one-shot approvals, and plan decisions
+// can be mirrored; anything else is refused here rather than being shown in a form that cannot answer it.
 export function MirrorForm(type, data)
 {
 	switch (type)

@@ -149,6 +149,7 @@ export class SessionRuntime
 				}
 				case "status":
 				{
+					await this.Resolved(message.payload);
 					await this.m_session.log(`Satelite: the remote session ${this.Describe(message.payload)}.`);
 					break;
 				}
@@ -354,8 +355,15 @@ export class SessionRuntime
 			throw new Error("The question does not match the revision it was sent with.");
 
 		const form = MirrorForm(request.type, request.data);
+
+		// The same request can arrive twice when unacknowledged work is replayed after a reconnect. The form is
+		// already on screen, so showing a second one would ask the human the same question twice; the delivery
+		// is still settled, because leaving it outstanding would hold it on the bridge forever.
 		if (this.m_mirrors.has(request.data.requestId))
+		{
+			report("handled");
 			return;
+		}
 
 		const mirror = { message, request, resolved: false, local_id: null };
 		this.m_mirrors.set(request.data.requestId, mirror);
@@ -419,6 +427,21 @@ export class SessionRuntime
 			state: "request_resolved", request_id: reference.runtime_request_id,
 			reason: result.success === true ? "accepted" : "no_longer_pending",
 		});
+	}
+
+	// The worker's runtime has ruled on a request, so any form still showing it here is inert. Marking the
+	// mirror settles the race with a form that has not appeared yet: OnProxyEvent withdraws it on arrival.
+	async Resolved(payload)
+	{
+		if (payload.state !== "request_resolved")
+			return;
+
+		const mirror = this.m_mirrors.get(payload.request_id);
+		if (!mirror || mirror.resolved)
+			return;
+
+		mirror.resolved = true;
+		await this.Withdraw(mirror);
 	}
 
 	// Retires a mirror the worker has already resolved. Without the local identifier the form cannot be taken
