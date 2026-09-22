@@ -167,3 +167,36 @@ test("a stopped link does not reconnect", async () =>
 	assert.equal(dialler.attempts.length, 1);
 	assert.equal(first.disposed, true);
 });
+
+// The tray application is not a startup service, so a session usually starts before the bridge exists. That
+// must leave the session working and waiting, not fail its extension.
+test("a bridge that is not running yet does not fail the session", async () =>
+{
+	const dialler = Dialler([new Error("no pipe"), FakeClient()]);
+	const waiter = Waiter();
+	const attached = [];
+	const link = new BridgeLink(Config, { connect: dialler.connect, wait: waiter.wait });
+	link.OnAttach(client => { attached.push(client); });
+
+	await link.Start();
+	await Settle();
+
+	assert.equal(attached.length, 1);
+	assert.deepEqual(dialler.attempts.map(Claim), [`enrol:${Session.instance_id}`, `enrol:${Session.instance_id}`]);
+});
+
+// A bridge that never appears must still leave the session usable, so the link reports that it has given up
+// rather than throwing out of startup.
+test("a bridge that never appears is reported rather than thrown", async () =>
+{
+	const dialler = Dialler(RetryDelays.map(() => new Error("no pipe")).concat(new Error("no pipe")));
+	const gone = [];
+	const link = new BridgeLink(Config, { connect: dialler.connect, wait: Waiter().wait });
+	link.OnGone(error => { gone.push(error); });
+
+	await link.Start();
+	await Settle();
+
+	assert.equal(gone.length, 1);
+	assert.equal(gone[0].message, "no pipe");
+});

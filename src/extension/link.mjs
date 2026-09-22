@@ -39,10 +39,19 @@ export class BridgeLink
 	}
 
 	// Opens the first connection by naming this session, because a session that has just started holds no
-	// token: only it knows which session it is, so the bridge has nowhere to have written one.
+	// token: only it knows which session it is, so the bridge has nowhere to have written one. A session
+	// usually starts before the tray application does, so failing to connect is an ordinary outage rather than
+	// a failure to start: it is retried in the background so the session itself is never held up or broken.
 	async Start()
 	{
-		await this.Adopt(await this.m_connect(this.m_config.pipe_name, { session: this.m_config.session }));
+		try
+		{
+			await this.Adopt(await this.m_connect(this.m_config.pipe_name, { session: this.m_config.session }));
+		}
+		catch (error)
+		{
+			void this.Recover(error);
+		}
 	}
 
 	async Adopt(client)
