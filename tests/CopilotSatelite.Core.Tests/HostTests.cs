@@ -54,11 +54,23 @@ internal sealed class FakeSession : IDisposable
 		await m_writer.WriteLineAsync(Control.Serialize(Control.Frame(kind, correlation_id, payload)).AsMemory(), cancel);
 	}
 
+	// The bridge greets every connection before anything else. Absorbing it here mirrors the real client and
+	// keeps each test reading the frame it is actually about.
 	public async Task<ControlFrame> ReadAsync(CancellationToken cancel)
 	{
-		var line = await m_reader.ReadLineAsync(cancel) ?? throw new IOException("The bridge closed the connection.");
-		return Control.Deserialize(line);
+		while (true)
+		{
+			var line = await m_reader.ReadLineAsync(cancel) ?? throw new IOException("The bridge closed the connection.");
+			var frame = Control.Deserialize(line);
+			if (frame.Kind != EControlKind.Welcome)
+				return frame;
+
+			Renewal = Control.Read<WelcomeNotice>(frame).RenewalToken;
+		}
 	}
+
+	// The token this session would present to reconnect, once the bridge has offered one.
+	public string? Renewal { get; private set; }
 
 	// Most requests are a simple round trip, but a delivery can arrive while one is outstanding, so the reply is
 	// matched by correlation rather than by being whatever turned up next.

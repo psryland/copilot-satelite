@@ -16,6 +16,7 @@ public enum EControlKind
 	Resubmit,
 
 	// Bridge to session.
+	Welcome,
 	Delivery,
 	Result,
 	Failure,
@@ -58,6 +59,10 @@ public sealed record ResubmitRequest(string MessageId, JsonElement Payload, stri
 
 // Confirms an operation whose only result is naming what it acted on.
 public sealed record AcknowledgedResult(string Id);
+
+// The first frame on every accepted connection. The renewal token lets the session prove itself again if the
+// pipe drops, because the token it presented to get here has already been consumed.
+public sealed record WelcomeNotice(string RenewalToken, DateTime ExpiresUtc);
 
 // A message the peer sent, already authorized and durably recorded. The frame carrying it is correlated by the
 // message identifier, so the session's outcome names that specific delivery without repeating it.

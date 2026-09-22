@@ -125,6 +125,30 @@ test("an unreadable frame does not answer a pending request", async () =>
 	assert.deepEqual(await pending, { ok: true });
 });
 
+// The bridge greets the connection before anything else. It is not an answer to anything, and the token it
+// carries is what lets this session prove itself again if the pipe drops.
+test("the bridge's greeting is remembered and answers nothing", async () =>
+{
+	const socket = FakeSocket();
+	const client = new BridgeClient(socket);
+
+	assert.equal(client.Renewal, null);
+
+	const pending = client.Request("status", {});
+	socket.Answer({ version: 1, kind: "welcome", correlation_id: "a".repeat(32), payload: { renewal_token: "next-token" } });
+	await Settle();
+
+	assert.equal(client.Renewal, "next-token");
+
+	let settled = false;
+	void pending.then(() => { settled = true; }, () => { settled = true; });
+	await Settle();
+	assert.equal(settled, false);
+
+	socket.Answer({ version: 1, kind: "result", correlation_id: Sent(socket).correlation_id, payload: { ok: true } });
+	assert.deepEqual(await pending, { ok: true });
+});
+
 test("an outcome is correlated by the message it is about", () =>
 {
 	const socket = FakeSocket();

@@ -35,6 +35,10 @@ export class BridgeClient
 		this.m_on_closed = null;
 		this.m_closed = false;
 
+		// The token this session will present if the pipe drops. It is only ever held in memory: writing it
+		// down would recreate the replayable credential that making bootstrap tokens single-use removed.
+		this.m_renewal = null;
+
 		// Frames are newline-delimited JSON, so the reader is what bounds a frame rather than however much this
 		// client is willing to buffer.
 		this.m_lines = createInterface({ input: socket, crlfDelay: Infinity });
@@ -63,6 +67,13 @@ export class BridgeClient
 	OnDelivery(handler)
 	{
 		this.m_on_delivery = handler;
+	}
+
+	// The token to present on the next connection, or null if the bridge never issued one. A session without
+	// one cannot prove itself again and has to be re-registered by the human.
+	get Renewal()
+	{
+		return this.m_renewal;
 	}
 
 	OnClosed(handler)
@@ -119,6 +130,11 @@ export class BridgeClient
 
 		switch (frame.kind)
 		{
+			case "welcome":
+			{
+				this.m_renewal = frame.payload.renewal_token;
+				return;
+			}
 			case "delivery":
 			{
 				void this.m_on_delivery?.(frame.correlation_id, frame.payload.message);

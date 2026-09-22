@@ -87,7 +87,16 @@ public sealed class LocalEndpoint(string pipe_name, BootstrapRegistry registry)
 		{
 			var secret = await reader.ReadLineAsync(cancel).ConfigureAwait(false);
 			var identity = m_registry.Redeem(secret?.Trim());
-			return new LocalConnection(pipe, reader, identity);
+			var connection = new LocalConnection(pipe, reader, identity);
+
+			// The token just presented is spent. Handing over the next one before anything else is sent means a
+			// session that loses the pipe can always prove itself again without a human re-registering it.
+			var renewal = m_registry.Renew(identity);
+			await connection.SendAsync(
+				Control.Frame(EControlKind.Welcome, Ids.New(), new WelcomeNotice(renewal.Secret, renewal.ExpiresUtc)),
+				cancel).ConfigureAwait(false);
+
+			return connection;
 		}
 		catch
 		{
