@@ -1,0 +1,259 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
+
+namespace CopilotSatelite.Core.Tests;
+
+// The router is what the host sends through, so these prove the two facts the host depends on: that there is
+// exactly one link even when both machines dial, and that work held while the peer was away is delivered when
+// it returns.
+public sealed class RouterTests : IDisposable
+{
+	private readonly CancellationTokenSource m_cancel = new(TimeSpan.FromSeconds(30));
+	private readonly List<string> m_paths = [];
+
+	private readonly X509Certificate2 m_desktop_identity = DeviceIdentity.Create("desktop");
+	private readonly X509Certificate2 m_laptop_identity = DeviceIdentity.Create("laptop");
+
+	private readonly SessionRef m_worker = Make.Session();
+	private readonly SessionRef m_proxy = Make.Session();
+
+	private Store NewStore()
+	{
+		var path = Path.Combine(Path.GetTempPath(), $"satelite-{Ids.New()}.db");
+		m_paths.Add(path);
+		return new Store(path);
+	}
+
+	private (GrantBook desktop, GrantBook laptop, string binding_id) SharedBinding()
+	{
+		var desktop = new GrantBook();
+		var share = desktop.CreateShare(m_worker, "laptop", "Laptop session");
+		var binding = desktop.Bind(share.ShareId, m_proxy);
+
+		var laptop = new GrantBook();
+		laptop.Adopt(binding);
+
+		return (desktop, laptop, binding.BindingId);
+	}
+
+	private async Task<(PeerLink desktop, PeerLink laptop)> ConnectedPair()
+	{
+		var desktop_trust = new PeerTrust();
+		desktop_trust.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(m_laptop_identity), "Laptop"));
+
+		var laptop_trust = new PeerTrust();
+		laptop_trust.Pair(new PairedPeer("desktop", PeerTrust.Fingerprint(m_desktop_identity), "Desktop"));
+
+		using var listener = new PeerListener(new IPEndPoint(IPAddress.Loopback, 0));
+		listener.Start();
+		var port = listener.Endpoint.Port;
+
+		var accept = Task.Run(async () =>
+		{
+			var transport = await listener.AcceptAsync(m_cancel.Token);
+			return await PeerLink.AcceptAsync(transport, m_desktop_identity, desktop_trust, m_cancel.Token);
+		});
+
+		var socket = new TcpClient();
+		await socket.ConnectAsync(IPAddress.Loopback, port, m_cancel.Token);
+		var laptop = await PeerLink.ConnectAsync(socket.GetStream(), m_laptop_identity, laptop_trust, "desktop", m_cancel.Token);
+
+		return (await accept, laptop);
+	}
+
+	// Completes the far end's half of the resume exchange so the router under test can get past it.
+	private Task<ResumeRequest> AnswerResumeAsync(PeerLink link, params string[] binding_ids)
+	{
+		var watermarks = binding_ids.ToDictionary(x => x, _ => -1L);
+		var resume = new ResumeRequest { Version = Protocol.Version, DeviceId = "laptop", Watermarks = watermarks };
+		return link.ExchangeResumeAsync(resume, m_cancel.Token);
+	}
+
+	private async Task WaitUntilAsync(Func<bool> condition)
+	{
+		var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+		while (DateTime.UtcNow < deadline)
+		{
+			if (condition())
+				return;
+
+			await Task.Delay(20, m_cancel.Token);
+		}
+
+		throw new TimeoutException("The router never reached the expected state.");
+	}
+
+	// Both machines evaluate the same rule from the same two identifiers, so they must agree on which of two
+	// simultaneous links survives. If they disagreed they would discard both and be left with no peer at all.
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void Both_machines_choose_the_same_link_of_a_simultaneous_pair(bool lower_dialled)
+	{
+		// One link, seen from each end: the side that dialled sees we_dialled, the other does not.
+		var lower_keeps = PeerRouter.Prefers("aaa-device", "zzz-device", lower_dialled);
+		var upper_keeps = PeerRouter.Prefers("zzz-device", "aaa-device", !lower_dialled);
+
+		Assert.Equal(lower_keeps, upper_keeps);
+		Assert.Equal(lower_dialled, lower_keeps);
+	}
+
+	[Fact]
+	public async Task A_router_with_no_link_reports_no_peer_and_refuses_to_send()
+	{
+		using var store = NewStore();
+		var (grants, _, binding_id) = SharedBinding();
+		using var router = new PeerRouter(store, grants, "desktop");
+
+		Assert.False(router.Connected);
+		Assert.Null(router.DeviceId);
+		await Assert.ThrowsAsync<InvalidOperationException>(() => router.SendAsync(Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id), m_cancel.Token));
+	}
+
+	// The reconnect case that matters: work accepted while the peer was away is still owed, and the peer's
+	// watermark is what says how much of it to send.
+	[Fact]
+	public async Task Work_held_while_the_peer_was_away_is_sent_when_it_returns()
+	{
+		using var store = NewStore();
+		var (grants, _, binding_id) = SharedBinding();
+		using var router = new PeerRouter(store, grants, "desktop");
+
+		var held = Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id, sequence: 0);
+		store.Enqueue(held, Direction.Outbound);
+
+		var (desktop_link, laptop_link) = await ConnectedPair();
+		using var _ = laptop_link;
+
+		var serving = router.ServeAsync(desktop_link, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		await AnswerResumeAsync(laptop_link, binding_id);
+
+		var arrived = await laptop_link.ReceiveAsync(m_cancel.Token);
+		Assert.Equal(held.MessageId, arrived!.MessageId);
+		Assert.Equal(ETransportState.Accepted, store.Find(held.MessageId)!.Transport);
+
+		laptop_link.Dispose();
+		await serving;
+	}
+
+	[Fact]
+	public async Task Work_arriving_from_the_peer_is_handed_to_the_bridge_rather_than_the_store()
+	{
+		using var store = NewStore();
+		var (_, grants, binding_id) = SharedBinding();
+		using var router = new PeerRouter(store, grants, "desktop");
+
+		var accepted = new List<Envelope>();
+		var (desktop_link, laptop_link) = await ConnectedPair();
+		using var _ = laptop_link;
+
+		var serving = router.ServeAsync(desktop_link, we_dialled: true, (message, _) => { accepted.Add(message); return Task.CompletedTask; }, m_cancel.Token);
+		await AnswerResumeAsync(laptop_link, binding_id);
+
+		var inbound = Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id, sequence: 0);
+		await laptop_link.SendAsync(inbound, m_cancel.Token);
+		await WaitUntilAsync(() => accepted.Count == 1);
+
+		// The router does not record it itself; the bridge decides what happens to arriving work.
+		Assert.Equal(inbound.MessageId, accepted[0].MessageId);
+		Assert.Null(store.Find(inbound.MessageId));
+
+		laptop_link.Dispose();
+		await serving;
+	}
+
+	// A duplicate that loses must not silently take over, or the link already carrying traffic would be torn
+	// down and the backlog replayed for no reason.
+	[Fact]
+	public async Task A_duplicate_link_that_loses_the_race_is_refused_and_the_surviving_link_keeps_working()
+	{
+		using var store = NewStore();
+		var (grants, _, binding_id) = SharedBinding();
+		using var router = new PeerRouter(store, grants, "desktop");
+
+		var (kept, kept_far) = await ConnectedPair();
+		using var _ = kept_far;
+		var keeping = router.ServeAsync(kept, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		await AnswerResumeAsync(kept_far, binding_id);
+		await WaitUntilAsync(() => router.Connected);
+
+		var (loser, loser_far) = await ConnectedPair();
+		using var __ = loser_far;
+		var losing = router.ServeAsync(loser, we_dialled: false, (_, _) => Task.CompletedTask, m_cancel.Token);
+		await AnswerResumeAsync(loser_far, binding_id);
+		await losing;
+
+		// The kept link is still the one the bridge sends on.
+		Assert.True(router.Connected);
+		var work = Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id, sequence: 0);
+		await router.SendAsync(work, m_cancel.Token);
+		Assert.Equal(work.MessageId, (await kept_far.ReceiveAsync(m_cancel.Token))!.MessageId);
+
+		kept_far.Dispose();
+		await keeping;
+	}
+
+	// A link adopted only because it was the sole one must yield to the link the rule actually prefers, or the
+	// two machines would settle on different links and never exchange anything.
+	[Fact]
+	public async Task The_preferred_link_displaces_one_that_was_adopted_only_for_want_of_another()
+	{
+		using var store = NewStore();
+		var (grants, _, binding_id) = SharedBinding();
+		using var router = new PeerRouter(store, grants, "desktop");
+
+		var (first, first_far) = await ConnectedPair();
+		using var _ = first_far;
+		var first_serving = router.ServeAsync(first, we_dialled: false, (_, _) => Task.CompletedTask, m_cancel.Token);
+		await AnswerResumeAsync(first_far, binding_id);
+		await WaitUntilAsync(() => router.Connected);
+
+		var (second, second_far) = await ConnectedPair();
+		using var __ = second_far;
+		var second_serving = router.ServeAsync(second, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		await AnswerResumeAsync(second_far, binding_id);
+
+		// The displaced link's own loop ends quietly rather than reporting the disposal as a fault.
+		await first_serving;
+		Assert.True(router.Connected);
+
+		var work = Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id, sequence: 0);
+		await router.SendAsync(work, m_cancel.Token);
+		Assert.Equal(work.MessageId, (await second_far.ReceiveAsync(m_cancel.Token))!.MessageId);
+
+		second_far.Dispose();
+		await second_serving;
+	}
+
+	// Once the last link is gone the router must admit it, so the bridge holds work instead of throwing it at a
+	// connection that is not there.
+	[Fact]
+	public async Task A_closed_link_leaves_the_router_reporting_no_peer()
+	{
+		using var store = NewStore();
+		var (grants, _, binding_id) = SharedBinding();
+		using var router = new PeerRouter(store, grants, "desktop");
+
+		var (link, far) = await ConnectedPair();
+		var serving = router.ServeAsync(link, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		await AnswerResumeAsync(far, binding_id);
+		await WaitUntilAsync(() => router.Connected);
+		Assert.Equal("laptop", router.DeviceId);
+
+		far.Dispose();
+		await serving;
+
+		Assert.False(router.Connected);
+		Assert.Null(router.DeviceId);
+	}
+
+	public void Dispose()
+	{
+		m_cancel.Dispose();
+		m_desktop_identity.Dispose();
+		m_laptop_identity.Dispose();
+		foreach (var path in m_paths)
+			File.Delete(path);
+	}
+}
