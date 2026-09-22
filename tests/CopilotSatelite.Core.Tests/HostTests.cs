@@ -45,7 +45,7 @@ internal sealed class FakeSession : IDisposable
 		await pipe.ConnectAsync(cancel);
 
 		var session = new FakeSession(pipe);
-		await session.m_writer.WriteLineAsync(secret.AsMemory(), cancel);
+		await session.m_writer.WriteLineAsync(Make.Hello(secret).AsMemory(), cancel);
 		return session;
 	}
 

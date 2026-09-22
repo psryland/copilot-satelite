@@ -7,6 +7,18 @@ namespace CopilotSatelite.Core.Tests;
 // the rule being tested rather than at incidental setup.
 internal static class Make
 {
+	// The first line of a connection. Written the way the extension writes it, so a change to the greeting
+	// breaks these tests rather than leaving them agreeing with an outdated shape.
+	public static string Hello(string token)
+	{
+		return JsonSerializer.Serialize(new SessionHello(token, null), Protocol.Json);
+	}
+
+	public static string Hello(SessionRef session)
+	{
+		return JsonSerializer.Serialize(new SessionHello(null, session), Protocol.Json);
+	}
+
 	public static JsonElement Payload(string text = "hello")
 	{
 		return JsonDocument.Parse($$"""{"text":{{JsonSerializer.Serialize(text)}}}""").RootElement.Clone();

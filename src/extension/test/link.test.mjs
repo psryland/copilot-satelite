@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BridgeLink, RetryDelays } from "../link.mjs";
 
-const Config = { pipe_name: "satelite-test", bootstrap_token: "first-token" };
+const Session = { session_id: "a".repeat(32), instance_id: "b".repeat(32) };
+const Config = { pipe_name: "satelite-test", session: Session };
 
 // A connection that can be closed on demand. Renewal is what the bridge would have offered in its greeting.
 function FakeClient(renewal = "renewal-1")
@@ -18,13 +19,13 @@ function FakeClient(renewal = "renewal-1")
 	return client;
 }
 
-// Records what token each attempt presented, which is the property these guards are really about.
+// Records what each attempt said when it opened, which is the property these guards are really about.
 function Dialler(outcomes)
 {
 	const attempts = [];
-	const connect = async (pipe_name, token) =>
+	const connect = async (pipe_name, hello) =>
 	{
-		attempts.push({ pipe_name, token });
+		attempts.push({ pipe_name, hello });
 		const next = outcomes.shift();
 		if (next instanceof Error)
 			throw next;
@@ -46,19 +47,28 @@ function Settle()
 	return new Promise(resolve => setTimeout(resolve, 0));
 }
 
-test("the first connection presents the token from the configuration", async () =>
+// Describes an attempt as either the token it presented or the session it enrolled as, so the assertions read
+// as the sequence of claims the link made.
+function Claim(attempt)
+{
+	return attempt.hello.token ?? `enrol:${attempt.hello.session.instance_id}`;
+}
+
+// A session that has just started holds no token, because only it knows which session it is and the bridge has
+// had nowhere to write one.
+test("the first connection enrols rather than presenting a token", async () =>
 {
 	const dialler = Dialler([FakeClient()]);
 	const link = new BridgeLink(Config, { connect: dialler.connect, wait: Waiter().wait });
 
 	await link.Start();
 
-	assert.deepEqual(dialler.attempts, [{ pipe_name: "satelite-test", token: "first-token" }]);
+	assert.deepEqual(dialler.attempts, [{ pipe_name: "satelite-test", hello: { session: Session } }]);
 });
 
-// The configured token is spent by the connection that used it. Presenting it again would be refused, so a
-// reconnection has to use the renewal the bridge issued over the connection it is replacing.
-test("a reconnection presents the renewal, never the spent configuration token", async () =>
+// The bridge hands over a replacement token on every connection, and that is cheaper for it to check than an
+// enrolment, so a reconnection presents it when it has one.
+test("a reconnection presents the renewal it was given", async () =>
 {
 	const first = FakeClient("renewal-1");
 	const dialler = Dialler([first, FakeClient("renewal-2")]);
@@ -68,16 +78,16 @@ test("a reconnection presents the renewal, never the spent configuration token",
 	first.Drop();
 	await Settle();
 
-	assert.deepEqual(dialler.attempts.map(x => x.token), ["first-token", "renewal-1"]);
+	assert.deepEqual(dialler.attempts.map(Claim), [`enrol:${Session.instance_id}`, "renewal-1"]);
 	assert.equal(link.Client.Renewal, "renewal-2");
 });
 
-// A bridge that refuses the renewal closes the connection before greeting it, so the replacement has no
-// renewal of its own. There is nothing left to prove the session's identity with.
-test("a connection that was never greeted ends the link instead of looping", async () =>
+// A connection closed before it was greeted leaves no renewal behind. Enrolling needs nothing, so losing the
+// token is not the end of the link the way it used to be.
+test("a connection that was never greeted enrols again instead of giving up", async () =>
 {
 	const first = FakeClient(null);
-	const dialler = Dialler([first]);
+	const dialler = Dialler([first, FakeClient("renewal-2")]);
 	const gone = [];
 	const link = new BridgeLink(Config, { connect: dialler.connect, wait: Waiter().wait });
 	link.OnGone(error => gone.push(error));
@@ -86,14 +96,13 @@ test("a connection that was never greeted ends the link instead of looping", asy
 	first.Drop("refused");
 	await Settle();
 
-	assert.equal(dialler.attempts.length, 1, "no reconnection should have been attempted");
-	assert.equal(gone.length, 1);
-	assert.match(gone[0].message, /refused/);
+	assert.deepEqual(dialler.attempts.map(Claim), [`enrol:${Session.instance_id}`, `enrol:${Session.instance_id}`]);
+	assert.equal(gone.length, 0);
 });
 
-// The bridge is usually restarting, so the same renewal is presented again: it is only spent by an attempt
-// that actually reaches the bridge.
-test("a bridge that is not listening yet is retried with the same renewal", async () =>
+// A bridge that restarted has forgotten the renewal and would refuse it, so rather than guessing whether it
+// survived, every failed attempt falls back to enrolling, which cannot be refused for that reason.
+test("a refused or unreachable bridge is retried by enrolling", async () =>
 {
 	const first = FakeClient("renewal-1");
 	const dialler = Dialler([first, new Error("ENOENT"), new Error("ENOENT"), FakeClient("renewal-2")]);
@@ -104,31 +113,25 @@ test("a bridge that is not listening yet is retried with the same renewal", asyn
 	first.Drop();
 	await Settle();
 
-	assert.deepEqual(dialler.attempts.map(x => x.token), ["first-token", "renewal-1", "renewal-1", "renewal-1"]);
+	const enrol = `enrol:${Session.instance_id}`;
+	assert.deepEqual(dialler.attempts.map(Claim), [enrol, "renewal-1", enrol, enrol]);
 	assert.deepEqual(waiter.waited, RetryDelays.slice(0, 3));
 });
 
-// A bridge that never comes back must not be polled forever; the human is told the session needs re-adding.
+// A bridge that never comes back must not be polled forever; the human is told the session cannot share.
 test("a bridge that never returns ends the link rather than retrying forever", async () =>
 {
 	const first = FakeClient("renewal-1");
-	const dialler = Dialler(RetryDelays.map(() => new Error("ENOENT")));
-	dialler.attempts.push();
+	const dialler = Dialler([first, ...RetryDelays.map(() => new Error("ENOENT"))]);
 	const gone = [];
-	const link = new BridgeLink(Config, { connect: async (name, token) =>
-	{
-		if (token === "first-token")
-			return first;
-
-		return dialler.connect(name, token);
-	}, wait: Waiter().wait });
+	const link = new BridgeLink(Config, { connect: dialler.connect, wait: Waiter().wait });
 	link.OnGone(error => gone.push(error));
 
 	await link.Start();
 	first.Drop();
 	await Settle();
 
-	assert.equal(dialler.attempts.length, RetryDelays.length);
+	assert.equal(dialler.attempts.length, RetryDelays.length + 1);
 	assert.equal(gone.length, 1);
 });
 

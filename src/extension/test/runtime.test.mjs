@@ -261,3 +261,44 @@ test("a shut down session stops sending", async () =>
 
 	assert.equal(bridge.submitted.length, 0);
 });
+
+// A session cannot know at startup whether it will be offered to a machine or drive one, so it starts with no
+// role and refuses everything until something decides it.
+test("a session with no role yet accepts neither tasks nor replies", async () =>
+{
+	const bridge = FakeBridge();
+	const runtime = new SessionRuntime(FakeSession(), bridge);
+	runtime.Attach("b".repeat(32), Proxy);
+
+	assert.equal(runtime.Role, null);
+	await assert.rejects(runtime.Deliver("c".repeat(32), Envelope("task", { prompt: "do it" })), /Wrong role/);
+	await assert.rejects(runtime.Deliver("d".repeat(32), Envelope("reply", { prompt: "or this" })), /Wrong role/);
+});
+
+test("being offered to a machine makes a session the worker", () =>
+{
+	const runtime = new SessionRuntime(FakeSession(), FakeBridge());
+
+	runtime.AdoptRole("worker");
+
+	assert.equal(runtime.Role, "worker");
+});
+
+// The two roles disagree about which messages the session may act on, so one session cannot be both.
+test("a session that already has a role cannot take the other one", () =>
+{
+	const runtime = new SessionRuntime(FakeSession(), FakeBridge());
+	runtime.AdoptRole("worker");
+
+	assert.throws(() => runtime.AdoptRole("proxy"), /already acting as the worker/);
+	assert.equal(runtime.Role, "worker");
+});
+
+test("adopting the same role twice is not a conflict", () =>
+{
+	const runtime = new SessionRuntime(FakeSession(), FakeBridge());
+	runtime.AdoptRole("proxy");
+	runtime.AdoptRole("proxy");
+
+	assert.equal(runtime.Role, "proxy");
+});

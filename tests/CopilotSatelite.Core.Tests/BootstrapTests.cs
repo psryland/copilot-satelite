@@ -7,6 +7,40 @@ namespace CopilotSatelite.Core.Tests;
 public class BootstrapTests
 {
 	[Fact]
+	public void A_session_enrolling_establishes_itself_without_a_token()
+	{
+		var registry = new BootstrapRegistry();
+		var session = Make.Session();
+
+		var identity = registry.Enrol(session);
+
+		Assert.Equal(session, identity.Session);
+	}
+
+	[Fact]
+	public void A_session_that_does_not_name_itself_properly_cannot_enrol()
+	{
+		var registry = new BootstrapRegistry();
+
+		Assert.Throws<ProtocolException>(() => registry.Enrol(new SessionRef("not-an-id", Ids.New())));
+	}
+
+	// The point of a fresh generation is that it displaces the old one, so a token the previous run never spent
+	// must not still work afterwards.
+	[Fact]
+	public void Enrolling_a_new_generation_retires_the_token_held_by_the_one_it_replaces()
+	{
+		var registry = new BootstrapRegistry();
+		var first = Make.Session();
+		var token = registry.Issue(first);
+
+		registry.Enrol(first with { InstanceId = Ids.New() });
+
+		var error = Assert.Throws<BootstrapException>(() => registry.Redeem(token.Secret));
+		Assert.Equal(EBootstrapFailure.GenerationReplaced, error.Reason);
+	}
+
+	[Fact]
 	public void A_connection_presenting_no_token_cannot_claim_a_session()
 	{
 		var registry = new BootstrapRegistry();
@@ -200,10 +234,108 @@ public sealed class LocalEndpointTests : IDisposable
 		{
 			await client.ConnectAsync(m_cancel.Token);
 			var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
-			await writer.WriteLineAsync(Ids.New());
+			await writer.WriteLineAsync(Make.Hello(Ids.New()));
 
 			await Assert.ThrowsAsync<BootstrapException>(() => accept);
 		}
+	}
+
+	[Fact]
+	public async Task A_session_that_has_never_connected_before_enrols_over_the_pipe()
+	{
+		var registry = new BootstrapRegistry();
+		var session = Make.Session();
+
+		var name = PipeName();
+		var endpoint = new LocalEndpoint(name, registry);
+		using var listener = endpoint.CreateListener();
+
+		var accept = endpoint.AcceptAsync(listener, m_cancel.Token);
+
+		using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+		await client.ConnectAsync(m_cancel.Token);
+		var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
+		await writer.WriteLineAsync(Make.Hello(session));
+
+		using var connection = await accept;
+		Assert.Equal(session, connection.Identity.Session);
+	}
+
+	[Fact]
+	public async Task A_greeting_that_is_neither_a_token_nor_a_session_is_refused()
+	{
+		var registry = new BootstrapRegistry();
+
+		var name = PipeName();
+		var endpoint = new LocalEndpoint(name, registry);
+		using var listener = endpoint.CreateListener();
+
+		var accept = endpoint.AcceptAsync(listener, m_cancel.Token);
+
+		using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+		await client.ConnectAsync(m_cancel.Token);
+		var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
+		await writer.WriteLineAsync("{}");
+
+		var error = await Assert.ThrowsAsync<BootstrapException>(() => accept);
+		Assert.Equal(EBootstrapFailure.UnknownToken, error.Reason);
+	}
+
+	// Nothing is known about who sent a greeting that cannot be read, so it is refused the same way as a wrong
+	// token rather than being answered with a parser complaint.
+	[Fact]
+	public async Task A_greeting_that_cannot_be_read_is_refused_as_an_unknown_connection()
+	{
+		var registry = new BootstrapRegistry();
+
+		var name = PipeName();
+		var endpoint = new LocalEndpoint(name, registry);
+		using var listener = endpoint.CreateListener();
+
+		var accept = endpoint.AcceptAsync(listener, m_cancel.Token);
+
+		using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+		await client.ConnectAsync(m_cancel.Token);
+		var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
+		await writer.WriteLineAsync("not json at all");
+
+		var error = await Assert.ThrowsAsync<BootstrapException>(() => accept);
+		Assert.Equal(EBootstrapFailure.UnknownToken, error.Reason);
+	}
+
+	// Shutting down after the session has already gone is ordinary: the tray application closing and a session
+	// exiting race every time, and neither order should surface an error. The bridge notices the session left
+	// by failing to write to it, which is what leaves the writer in the state that disposing has to tolerate.
+	[Fact]
+	public async Task A_connection_whose_session_has_already_gone_closes_quietly()
+	{
+		var registry = new BootstrapRegistry();
+		var session = Make.Session();
+
+		var name = PipeName();
+		var endpoint = new LocalEndpoint(name, registry);
+		using var listener = endpoint.CreateListener();
+
+		var accept = endpoint.AcceptAsync(listener, m_cancel.Token);
+
+		var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+		await client.ConnectAsync(m_cancel.Token);
+		var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
+		await writer.WriteLineAsync(Make.Hello(session));
+
+		var connection = await accept;
+		client.Dispose();
+
+		// Writing until it fails is what makes the pipe known to be gone; until then the bridge has no way to
+		// tell and disposing would not be the interesting case.
+		var frame = Control.Frame(EControlKind.Status, Ids.New(), new StatusResult(false, null, []));
+		await Assert.ThrowsAnyAsync<Exception>(async () =>
+		{
+			for (var i = 0; i != 50; ++i)
+				await connection.SendAsync(frame, m_cancel.Token);
+		});
+
+		connection.Dispose();
 	}
 
 	[Fact]
@@ -223,7 +355,7 @@ public sealed class LocalEndpointTests : IDisposable
 		await client.ConnectAsync(m_cancel.Token);
 
 		var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
-		await writer.WriteLineAsync(token.Secret);
+		await writer.WriteLineAsync(Make.Hello(token.Secret));
 
 		using var connection = await accept;
 		Assert.Equal(session, connection.Identity.Session);
@@ -254,7 +386,7 @@ public sealed class LocalEndpointTests : IDisposable
 		await client.ConnectAsync(m_cancel.Token);
 
 		var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
-		await writer.WriteLineAsync(token.Secret);
+		await writer.WriteLineAsync(Make.Hello(token.Secret));
 
 		using var connection = await accept;
 
@@ -285,7 +417,7 @@ public sealed class LocalEndpointTests : IDisposable
 		await client.ConnectAsync(m_cancel.Token);
 
 		var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
-		await writer.WriteLineAsync(token.Secret);
+		await writer.WriteLineAsync(Make.Hello(token.Secret));
 
 		using var connection = await accept;
 		await writer.WriteLineAsync("{\"version\":1,\"kind\":\"status\"}");

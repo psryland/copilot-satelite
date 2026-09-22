@@ -26,8 +26,8 @@ export class BridgeLink
 		this.m_on_attach = handler;
 	}
 
-	// Called when the session can no longer reach its bridge and will not try again, which is a state only a
-	// human can clear by re-registering the session.
+	// Called when the session can no longer reach its bridge and has stopped trying, which is a state cleared
+	// by starting the tray application and restarting the session.
 	OnGone(handler)
 	{
 		this.m_on_gone = handler;
@@ -38,10 +38,11 @@ export class BridgeLink
 		return this.m_client;
 	}
 
-	// Opens the first connection using the token the bridge wrote into this session's configuration.
+	// Opens the first connection by naming this session, because a session that has just started holds no
+	// token: only it knows which session it is, so the bridge has nowhere to have written one.
 	async Start()
 	{
-		await this.Adopt(await this.m_connect(this.m_config.pipe_name, this.m_config.bootstrap_token));
+		await this.Adopt(await this.m_connect(this.m_config.pipe_name, { session: this.m_config.session }));
 	}
 
 	async Adopt(client)
@@ -51,20 +52,16 @@ export class BridgeLink
 		await this.m_on_attach?.(client);
 	}
 
-	// A closed connection took its token with it. Without a renewal there is nothing left to prove which
-	// session this is, so the human is told rather than a loop being run that can only be refused.
+	// A closed connection took its token with it. The bridge hands over a replacement on every connection, so
+	// there is usually one to present; when there is not, or it is refused, the session enrols again exactly as
+	// it did when it started. Enrolling is always available, so losing the bridge is never final.
 	async Recover(error)
 	{
 		if (this.m_stopped)
 			return;
 
-		const renewal = this.m_client?.Renewal ?? null;
+		let renewal = this.m_client?.Renewal ?? null;
 		this.m_client = null;
-		if (renewal === null)
-		{
-			this.m_on_gone?.(error);
-			return;
-		}
 
 		for (const delay of RetryDelays)
 		{
@@ -74,13 +71,15 @@ export class BridgeLink
 
 			try
 			{
-				await this.Adopt(await this.m_connect(this.m_config.pipe_name, renewal));
+				await this.Adopt(await this.m_connect(this.m_config.pipe_name, renewal !== null ? { token: renewal } : { session: this.m_config.session }));
 				return;
 			}
 			catch
 			{
-				// The bridge is not listening yet. The renewal is only spent by a connection that reaches it,
-				// so the same one is presented on the next attempt.
+				// A renewal is spent only by a connection that reaches the bridge, so a failure to connect at
+				// all leaves it good. A bridge that restarted has forgotten it, and refuses it rather than
+				// failing to answer; either way the next attempt enrols, which it cannot refuse for that reason.
+				renewal = null;
 			}
 		}
 

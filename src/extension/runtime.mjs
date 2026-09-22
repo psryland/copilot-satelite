@@ -9,13 +9,17 @@ export const MaxOutbox = 256;
 // authority of its own.
 export class SessionRuntime
 {
-	constructor(session, bridge, role)
+	constructor(session, bridge, role = null)
 	{
-		if (!["proxy", "worker"].includes(role))
-			throw new Error("Configure role as proxy or worker.");
+		if (role !== null && !["proxy", "worker"].includes(role))
+			throw new Error("A role is either proxy or worker.");
 
 		this.m_session = session;
 		this.m_bridge = bridge;
+
+		// Unset until the session commits to one. A session cannot know at startup whether it will be offered
+		// to a machine or will drive one, and every rule below refuses a message that does not match, so an
+		// undecided session accepts nothing rather than guessing.
 		this.m_role = role;
 		this.m_binding_id = null;
 		this.m_peer = null;
@@ -57,8 +61,32 @@ export class SessionRuntime
 		await this.m_session.log(`Satelite: ${message}`, { level: "error" });
 	}
 
-	Attach(binding_id, peer)
+	get Role()
 	{
+		return this.m_role;
+	}
+
+	// Fixes what this session is, the first time it does something that decides it: being offered to a machine
+	// makes it a worker, driving one makes it a proxy. It cannot be both, because the two roles disagree about
+	// which messages the session is allowed to act on, so a second, different role is refused.
+	AdoptRole(role)
+	{
+		if (!["proxy", "worker"].includes(role))
+			throw new Error("A role is either proxy or worker.");
+
+		if (this.m_role !== null && this.m_role !== role)
+			throw new Error(`This session is already acting as the ${this.m_role}, and cannot also be the ${role}.`);
+
+		this.m_role = role;
+	}
+
+	// Binds this session to its counterpart, fixing what it is at the same time: a session driving another is
+	// the proxy, a session being driven is the worker.
+	Attach(binding_id, peer, role)
+	{
+		if (role !== undefined)
+			this.AdoptRole(role);
+
 		this.m_binding_id = binding_id;
 		this.m_peer = peer;
 	}
