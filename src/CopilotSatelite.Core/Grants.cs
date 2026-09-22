@@ -84,6 +84,25 @@ public sealed class GrantBook
 		}
 	}
 
+	// Withdraws everything shared with one machine, for when the user stops trusting it. Bindings derived from
+	// those shares are revoked with it, because execution authority that outlived the permission it came from
+	// would let a forgotten machine keep working.
+	public void RevokePeer(string peer_device_id, string reason)
+	{
+		lock (m_lock)
+		{
+			foreach (var share in m_shares.Values.Where(s => s.PeerDeviceId == peer_device_id).ToArray())
+			{
+				m_shares.Remove(share.ShareId);
+				foreach (var (id, record) in m_bindings.ToArray())
+				{
+					if (record.Binding.ShareId == share.ShareId && record.State == EBindingState.Active)
+						m_bindings[id] = record with { State = EBindingState.Revoked, Reason = reason };
+				}
+			}
+		}
+	}
+
 	public BindingRecord? Find(string binding_id)
 	{
 		lock (m_lock)

@@ -102,6 +102,10 @@ public static class Protocol
 	public const int MaxPayloadBytes = 64 * 1024;
 	public const int MaxQueueDepth = 256;
 
+	// Where a machine listens for its paired machines. Announcements carry the port so this is only the default
+	// a machine offers, not something the other end assumes.
+	public const int PeerPort = 47611;
+
 	public static JsonSerializerOptions Json { get; } = new()
 	{
 		PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,

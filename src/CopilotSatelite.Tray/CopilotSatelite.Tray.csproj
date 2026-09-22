@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <ApplicationIcon>..\..\icons\app.ico</ApplicationIcon>
+    <AssemblyName>CopilotSatelite</AssemblyName>
+    <RootNamespace>CopilotSatelite.Tray</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CopilotSatelite.Core\CopilotSatelite.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Read at runtime so the tray can take the size Windows asks for instead of scaling one that does not fit. -->
+    <EmbeddedResource Include="..\..\icons\app.ico" LogicalName="CopilotSatelite.Tray.app.ico" />
+  </ItemGroup>
+
+</Project>
