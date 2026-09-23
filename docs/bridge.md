@@ -161,6 +161,10 @@ Which one it is cannot be known when the session starts, so it starts as neither
 everything. Being offered to a machine makes it the worker; binding to another machine's offer
 makes it the proxy. Whichever happens first fixes it, and the other is then refused.
 
+Sharing from the tray grants worker access in the bridge without invoking the extension's share
+tool. The first bridge-authorized task therefore establishes the worker role and binding in that
+session's extension before it is delivered to Copilot. An invalid task cannot establish a binding.
+
 ### Remote model routing
 
 The proxy extension exposes a loopback OpenAI-compatible model provider to its own Copilot

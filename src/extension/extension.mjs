@@ -223,15 +223,7 @@ const link = new BridgeLink(identity);
 link.OnAttach(async client =>
 {
 	bridge = client;
-	client.OnDelivery((message_id, message) => void runtime.Schedule(() =>
-	{
-		// The worker learns the binding from the first bridge-authorized delivery. Until then the share grants
-		// the peer an opportunity to bind, but there is no counterpart for replies to target.
-		if (!runtime.Bound && runtime.Role === "worker" && message.kind === "task")
-			runtime.Attach(message.binding_id, message.source, "worker");
-
-		return runtime.Deliver(message_id, message);
-	}).catch(() => {}));
+	client.OnDelivery((message_id, message) => void runtime.Schedule(() => runtime.Deliver(message_id, message)).catch(() => {}));
 	client.OnConnect(offer => runtime.Schedule(async () =>
 	{
 		await ConnectToOffer(offer, false);

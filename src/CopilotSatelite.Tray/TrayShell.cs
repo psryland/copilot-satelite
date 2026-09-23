@@ -219,7 +219,7 @@ internal sealed class TrayShell : IDisposable
 					? "Shared Copilot session available"
 					: $"{new_offers.Length} shared Copilot sessions available";
 				m_icon.BalloonTipText = new_offers.Length == 1
-					? $"{peer.DisplayName} shared \u201c{new_offers[0].Offer.Label}\u201d. Click to connect."
+					? $"\u201c{new_offers[0].Offer.Label}\u201d is available. Click to connect."
 					: $"{peer.DisplayName} shared sessions with you. Click to choose one.";
 				m_icon.ShowBalloonTip(7000);
 			}

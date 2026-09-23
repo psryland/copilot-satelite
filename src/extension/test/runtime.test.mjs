@@ -86,6 +86,38 @@ test("an arriving task is given to the runtime and reported with the identifier 
 	assert.deepEqual(bridge.reports, [{ message_id: "d".repeat(32), state: "admitted", runtime_message_id: "runtime-1", detail: null }]);
 });
 
+// Tray sharing grants worker authority in the bridge without invoking the extension's share tool.
+test("the first task from a tray-created share establishes the worker role and binding", async () =>
+{
+	// The authorized task identifies the only peer this runtime may answer.
+	const bridge = FakeBridge();
+	const session = FakeSession();
+	const runtime = new SessionRuntime(session, bridge);
+	await runtime.Deliver("d".repeat(32), Envelope("task", { prompt: "BORIS-123" }, {
+		binding_id: "b".repeat(32),
+	}));
+
+	assert.equal(runtime.Role, "worker");
+	assert.equal(runtime.BindingId, "b".repeat(32));
+	assert.match(session.sent[0].prompt, /BORIS-123/);
+	assert.equal(bridge.reports[0].state, "admitted");
+});
+
+// A malformed delivery must not commit an undecided session to a role or binding.
+test("an invalid first task is refused without establishing a worker binding", async () =>
+{
+	// The bridge records a failed delivery while the local role remains undecided.
+	const bridge = FakeBridge();
+	const runtime = new SessionRuntime(FakeSession(), bridge);
+	await assert.rejects(runtime.Deliver("d".repeat(32), Envelope("task", {}, {
+		binding_id: "b".repeat(32),
+	})), /Wrong role or invalid prompt payload/);
+
+	assert.equal(runtime.Role, null);
+	assert.equal(runtime.Bound, false);
+	assert.equal(bridge.reports[0].state, "failed");
+});
+
 // A send that throws may still have been accepted, so calling it a failure would invite a retry that runs the
 // same work twice.
 test("a task the runtime did not confirm is reported as unknown, never as failed", async () =>
@@ -287,8 +319,7 @@ test("a shut down session stops sending", async () =>
 	assert.equal(bridge.submitted.length, 0);
 });
 
-// A session cannot know at startup whether it will be offered to a machine or drive one, so it starts with no
-// role and refuses everything until something decides it.
+// An undecided session cannot act on a binding unless its first authorized task identifies it as the worker.
 test("a session with no role yet accepts neither tasks nor replies", async () =>
 {
 	const bridge = FakeBridge();

@@ -84,7 +84,8 @@ internal sealed class ConnectForm : Form
 
 		public override string ToString()
 		{
-			return $"{Available.Offer.Label} \u2014 {Available.Peer.DisplayName}";
+			// The shared label already includes its source machine.
+			return Available.Offer.Label;
 		}
 	}
 }

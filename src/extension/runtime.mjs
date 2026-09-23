@@ -241,8 +241,13 @@ export class SessionRuntime
 				case "task":
 				case "reply":
 				{
+					// A tray-created share does not pass through the extension's share tool, so the first
+					// bridge-authorized task establishes the worker role and its counterpart.
+					if (message.kind === "task" && !this.Bound && typeof message.payload?.prompt === "string")
+						this.Attach(message.binding_id, message.source, "worker");
+
 					const expected_role = message.kind === "task" ? "worker" : "proxy";
-					if (this.m_role !== expected_role || typeof message.payload.prompt !== "string")
+					if (this.m_role !== expected_role || typeof message.payload?.prompt !== "string")
 						throw new Error("Wrong role or invalid prompt payload.");
 
 					// A provider-backed proxy consumes replies as model output instead of starting a local turn.
