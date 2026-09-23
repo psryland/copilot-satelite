@@ -29,6 +29,12 @@ internal static class Make
 		return new SessionRef(Ids.New(), Ids.New());
 	}
 
+	// Supplies a connected session whose display metadata cannot affect its generated protocol identity.
+	public static ConnectedSession ConnectedSession(string? display_name = null)
+	{
+		return new ConnectedSession(Session(), Ids.New(), display_name);
+	}
+
 	// Stands in for a real SHA-256 over what a human was shown, which is twice the length of an identifier.
 	public static string Hash()
 	{

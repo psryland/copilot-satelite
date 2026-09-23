@@ -28,9 +28,11 @@ public interface IPeerChannel
 internal sealed class SessionChannel(LocalConnection connection) : IDisposable
 {
 	private readonly SemaphoreSlim m_writing = new(1, 1);
+	private readonly ConcurrentDictionary<string, TaskCompletionSource<ControlFrame>> m_pending = new();
 
 	public LocalConnection Connection { get; } = connection;
 	public SessionRef Session => Connection.Identity.Session;
+	public string? HostSessionId => Connection.Identity.HostSessionId;
 
 	// Deliveries this session has been given but not yet reported on, keyed by the message identifier that
 	// correlates the eventual outcome.
@@ -49,8 +51,37 @@ internal sealed class SessionChannel(LocalConnection connection) : IDisposable
 		}
 	}
 
+	// Sends a bridge-initiated request and waits for the session's correlated response.
+	public async Task<ControlFrame> RequestAsync<T>(EControlKind kind, T payload, CancellationToken cancel)
+	{
+		var correlation_id = Ids.New();
+		var completion = new TaskCompletionSource<ControlFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+		if (!m_pending.TryAdd(correlation_id, completion))
+			throw new InvalidOperationException("A local control request reused a correlation identifier.");
+
+		try
+		{
+			await WriteAsync(Control.Frame(kind, correlation_id, payload), cancel).ConfigureAwait(false);
+			return await completion.Task.WaitAsync(cancel).ConfigureAwait(false);
+		}
+		finally
+		{
+			m_pending.TryRemove(correlation_id, out _);
+		}
+	}
+
+	// Completes a bridge-initiated request when its response returns through the session's read loop.
+	public bool Complete(ControlFrame frame)
+	{
+		return m_pending.TryRemove(frame.CorrelationId, out var completion) && completion.TrySetResult(frame);
+	}
+
 	public void Dispose()
 	{
+		foreach (var completion in m_pending.Values)
+			completion.TrySetException(new IOException("The session disconnected before answering the local request."));
+
+		m_pending.Clear();
 		m_writing.Dispose();
 		Connection.Dispose();
 	}
@@ -71,10 +102,48 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 
 	// The sessions connected right now. Sharing can only offer these, because a share names a session
 	// generation and a generation that is not connected cannot be handed any work.
-	public IReadOnlyCollection<SessionRef> Sessions => [.. m_sessions.Keys];
+	public IReadOnlyCollection<ConnectedSession> Sessions =>
+	[
+		.. m_sessions.Values.Select(channel => new ConnectedSession(channel.Session, channel.HostSessionId)),
+	];
 
 	// Raised when a session connects or disconnects, so the tray can offer what is actually there.
 	public event Action? SessionsChanged;
+
+	// Reads the offers currently advertised by the connected peer.
+	public Task<IReadOnlyList<PeerOffer>> OffersAsync(CancellationToken cancel)
+	{
+		return m_peer.OffersAsync(cancel);
+	}
+
+	// Asks one connected local session to perform the bind selected in the tray.
+	public async Task ConnectAsync(SessionRef proxy, PeerOffer offer, string peer_name, CancellationToken cancel)
+	{
+		if (!m_sessions.TryGetValue(proxy, out var channel))
+			throw new ProtocolException("The selected Copilot session is no longer connected.");
+
+		var response = await channel.RequestAsync(
+			EControlKind.Connect,
+			new ConnectNotice(offer.ShareId, offer.Label, peer_name),
+			cancel).ConfigureAwait(false);
+
+		switch (response.Kind)
+		{
+			case EControlKind.Result:
+			{
+				_ = Control.Read<AcknowledgedResult>(response);
+				return;
+			}
+			case EControlKind.Failure:
+			{
+				throw new ProtocolException(Control.Read<FailureResult>(response).Reason);
+			}
+			default:
+			{
+				throw new ProtocolException($"A connect request received an unexpected {response.Kind} response.");
+			}
+		}
+	}
 
 	// Serving a session runs until its connection ends. A session that disconnects loses nothing durable: its
 	// undelivered work stays in the store and its generation stays authoritative until something replaces it.
@@ -190,11 +259,21 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 				}
 				case EControlKind.Result:
 				{
+					if (channel.Complete(frame))
+						break;
+
 					ReportDelivery(channel, frame);
 					break;
 				}
-				case EControlKind.Delivery:
 				case EControlKind.Failure:
+				{
+					if (channel.Complete(frame))
+						break;
+
+					throw new ProtocolException("A session sent a failure that did not answer a bridge request.");
+				}
+				case EControlKind.Delivery:
+				case EControlKind.Connect:
 				{
 					throw new ProtocolException($"A session cannot send a {frame.Kind} frame; it is sent by the bridge.");
 				}

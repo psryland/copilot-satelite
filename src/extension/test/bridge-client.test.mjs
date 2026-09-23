@@ -161,3 +161,47 @@ test("an outcome is correlated by the message it is about", () =>
 	assert.equal(frame.correlation_id, "d".repeat(32));
 	assert.deepEqual(frame.payload, { state: "admitted", runtime_message_id: "runtime-9" });
 });
+
+test("a tray connect request is handled and acknowledged", async () =>
+{
+	const socket = FakeSocket();
+	const client = new BridgeClient(socket);
+	const offers = [];
+	client.OnConnect(offer => { offers.push(offer); });
+
+	socket.Answer({
+		version: 1,
+		kind: "connect",
+		correlation_id: "c".repeat(32),
+		payload: { share_id: "s".repeat(32), label: "Build fixes", peer_name: "DEV-PC" },
+	});
+	await Settle();
+	await Settle();
+
+	assert.deepEqual(offers, [{ share_id: "s".repeat(32), label: "Build fixes", peer_name: "DEV-PC" }]);
+	const response = Sent(socket);
+	assert.equal(response.kind, "result");
+	assert.equal(response.correlation_id, "c".repeat(32));
+	assert.deepEqual(response.payload, { id: "s".repeat(32) });
+});
+
+test("a refused tray connect request returns its reason", async () =>
+{
+	const socket = FakeSocket();
+	const client = new BridgeClient(socket);
+	client.OnConnect(() => { throw new Error("already connected"); });
+
+	socket.Answer({
+		version: 1,
+		kind: "connect",
+		correlation_id: "c".repeat(32),
+		payload: { share_id: "s".repeat(32), label: "Build fixes", peer_name: "DEV-PC" },
+	});
+	await Settle();
+	await Settle();
+
+	const response = Sent(socket);
+	assert.equal(response.kind, "failure");
+	assert.equal(response.correlation_id, "c".repeat(32));
+	assert.deepEqual(response.payload, { reason: "already connected" });
+});

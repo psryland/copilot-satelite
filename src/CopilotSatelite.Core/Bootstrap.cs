@@ -24,15 +24,15 @@ public sealed class BootstrapException(EBootstrapFailure reason, string message)
 // bridge has nothing to write a token into. Enrolling is safe because it grants nothing on its own: the pipe
 // already admits only this Windows account, and nothing can reach an enrolled session until the user offers
 // it to a machine from the tray.
-public sealed record SessionHello(string? Token, SessionRef? Session);
+public sealed record SessionHello(string? Token, SessionRef? Session, string? HostSessionId = null);
 
 // A token minted for exactly one session, to be written into that session's extension configuration and
 // presented once when it connects.
-public sealed record BootstrapToken(string Secret, SessionRef Session, DateTime ExpiresUtc);
+public sealed record BootstrapToken(string Secret, SessionRef Session, DateTime ExpiresUtc, string? HostSessionId = null);
 
 // The identity a connection earned at bootstrap. Once established it is fixed for the life of the connection,
 // which is what makes a session identifier in a later message unnecessary and therefore untrusted.
-public sealed record ConnectionIdentity(SessionRef Session, DateTime EstablishedUtc);
+public sealed record ConnectionIdentity(SessionRef Session, DateTime EstablishedUtc, string? HostSessionId = null);
 
 // Issues and redeems single-use bootstrap tokens. The user-restricted pipe ACL only proves that a connection
 // comes from this account; the token is what proves which session it is.
@@ -56,17 +56,19 @@ public sealed class BootstrapRegistry
 	// is still bounded, and a session that reconnects is given a fresh one, so the window does not accumulate.
 	public TimeSpan RenewalLifetime { get; init; } = TimeSpan.FromHours(1);
 
-	public BootstrapToken Issue(SessionRef session)
+	public BootstrapToken Issue(SessionRef session, string? host_session_id = null)
 	{
 		if (!session.IsValid)
 			throw new ProtocolException("A bootstrap token must name a valid session generation.");
 
+		host_session_id = NormalizeHostSessionId(host_session_id);
 		lock (m_lock)
 		{
 			var issued = new BootstrapToken(
 				Secret: Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
 				Session: session,
-				ExpiresUtc: m_clock.GetUtcNow().UtcDateTime + Lifetime);
+				ExpiresUtc: m_clock.GetUtcNow().UtcDateTime + Lifetime,
+				HostSessionId: host_session_id);
 
 			m_tokens[issued.Secret] = issued;
 			m_current[session.SessionId] = session;
@@ -81,17 +83,18 @@ public sealed class BootstrapRegistry
 	// This authenticates nothing beyond the pipe's own restriction to this Windows account, and deliberately
 	// does not need to. An enrolled session can be offered to a machine and can be seen in the tray; it cannot
 	// be reached by anything until the user offers it, and that offer is the decision that grants access.
-	public ConnectionIdentity Enrol(SessionRef session)
+	public ConnectionIdentity Enrol(SessionRef session, string? host_session_id = null)
 	{
 		if (!session.IsValid)
 			throw new ProtocolException("A session must name a valid generation to enrol.");
 
+		host_session_id = NormalizeHostSessionId(host_session_id);
 		lock (m_lock)
 		{
 			// Enrolling makes this the current generation, which retires any token held by the generation it
 			// replaces. A reloaded session must not be reachable through the extension it reloaded away from.
 			m_current[session.SessionId] = session;
-			return new ConnectionIdentity(session, m_clock.GetUtcNow().UtcDateTime);
+			return new ConnectionIdentity(session, m_clock.GetUtcNow().UtcDateTime, host_session_id);
 		}
 	}
 
@@ -115,7 +118,7 @@ public sealed class BootstrapRegistry
 			if (!m_current.TryGetValue(token.Session.SessionId, out var current) || current != token.Session)
 				throw new BootstrapException(EBootstrapFailure.GenerationReplaced, "The session generation this token was issued for has been replaced.");
 
-			return new ConnectionIdentity(token.Session, now);
+			return new ConnectionIdentity(token.Session, now, token.HostSessionId);
 		}
 	}
 
@@ -134,7 +137,8 @@ public sealed class BootstrapRegistry
 			var issued = new BootstrapToken(
 				Secret: Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
 				Session: identity.Session,
-				ExpiresUtc: m_clock.GetUtcNow().UtcDateTime + RenewalLifetime);
+				ExpiresUtc: m_clock.GetUtcNow().UtcDateTime + RenewalLifetime,
+				HostSessionId: identity.HostSessionId);
 
 			m_tokens[issued.Secret] = issued;
 			return issued;
@@ -162,5 +166,18 @@ public sealed class BootstrapRegistry
 			if (m_current.TryGetValue(session.SessionId, out var current) && current == session)
 				m_current.Remove(session.SessionId);
 		}
+	}
+
+	// Keeps the host's lookup key bounded and canonical without making it part of protocol identity.
+	private static string? NormalizeHostSessionId(string? host_session_id)
+	{
+		if (string.IsNullOrWhiteSpace(host_session_id))
+			return null;
+
+		var normalized = host_session_id.Trim();
+		if (normalized.Length > 200)
+			throw new ProtocolException("A host session identifier cannot exceed 200 characters.");
+
+		return normalized;
 	}
 }

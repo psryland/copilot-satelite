@@ -17,6 +17,18 @@ public class BootstrapTests
 		Assert.Equal(session, identity.Session);
 	}
 
+	// A reconnect must retain the host lookup key so the tray does not lose the session title after an outage.
+	[Fact]
+	public void Enrollment_metadata_survives_a_renewal()
+	{
+		var registry = new BootstrapRegistry();
+		var identity = registry.Enrol(Make.Session(), "host-session");
+
+		var renewed = registry.Redeem(registry.Renew(identity).Secret);
+
+		Assert.Equal("host-session", renewed.HostSessionId);
+	}
+
 	[Fact]
 	public void A_session_that_does_not_name_itself_properly_cannot_enrol()
 	{

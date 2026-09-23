@@ -32,6 +32,7 @@ export class BridgeClient
 		this.m_socket = socket;
 		this.m_pending = new Map();
 		this.m_on_delivery = null;
+		this.m_on_connect = null;
 		this.m_on_closed = null;
 		this.m_closed = false;
 
@@ -68,6 +69,13 @@ export class BridgeClient
 	OnDelivery(handler)
 	{
 		this.m_on_delivery = handler;
+	}
+
+	// Handles a tray-selected offer as a bridge-initiated request so the session remains the component that
+	// performs and adopts its own bind.
+	OnConnect(handler)
+	{
+		this.m_on_connect = handler;
 	}
 
 	// The token to present on the next connection, or null if the bridge never issued one. A session without
@@ -141,6 +149,11 @@ export class BridgeClient
 				void this.m_on_delivery?.(frame.correlation_id, frame.payload.message);
 				return;
 			}
+			case "connect":
+			{
+				void this.Connect(frame);
+				return;
+			}
 			case "result":
 			case "failure":
 			{
@@ -160,6 +173,33 @@ export class BridgeClient
 			{
 				return;
 			}
+		}
+	}
+
+	// Reports whether this session accepted the tray's request after the handler has completed the real bind.
+	async Connect(frame)
+	{
+		try
+		{
+			if (!this.m_on_connect)
+				throw new Error("This session cannot accept a tray connection request.");
+
+			await this.m_on_connect(frame.payload);
+			this.Write({
+				version: Version,
+				kind: "result",
+				correlation_id: frame.correlation_id,
+				payload: { id: frame.payload.share_id },
+			});
+		}
+		catch (error)
+		{
+			this.Write({
+				version: Version,
+				kind: "failure",
+				correlation_id: frame.correlation_id,
+				payload: { reason: error instanceof Error ? error.message : String(error) },
+			});
 		}
 	}
 

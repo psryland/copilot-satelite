@@ -229,7 +229,7 @@ public class TrayMenuTests
 	[Fact]
 	public void A_machine_and_a_connected_session_are_enough_to_offer_one()
 	{
-		var state = State("desktop", Peer("laptop", "Laptop")) with { Sessions = [Make.Session()] };
+		var state = State("desktop", Peer("laptop", "Laptop")) with { Sessions = [Make.ConnectedSession()] };
 		var row = ShareRow(state);
 
 		Assert.True(row.Enabled);
@@ -237,11 +237,41 @@ public class TrayMenuTests
 	}
 
 	[Fact]
+	public void A_session_that_is_already_shared_cannot_be_offered_again()
+	{
+		var session = Make.ConnectedSession();
+		var state = State("desktop", Peer("laptop", "Laptop")) with
+		{
+			Sessions = [session],
+			Shares = [new Share("share-1", session.Session, "laptop", "Physics sandbox")],
+		};
+
+		var row = ShareRow(state);
+
+		Assert.False(row.Enabled);
+		Assert.Equal(TrayMenu.AllSessionsSharedText, row.Text);
+	}
+
+	[Fact]
+	public void An_unshared_session_keeps_the_share_workflow_available()
+	{
+		var shared = Make.ConnectedSession();
+		var available = Make.ConnectedSession();
+		var state = State("desktop", Peer("laptop", "Laptop")) with
+		{
+			Sessions = [shared, available],
+			Shares = [new Share("share-1", shared.Session, "laptop", "Physics sandbox")],
+		};
+
+		Assert.True(ShareRow(state).Enabled);
+	}
+
+	[Fact]
 	public void An_offered_session_is_listed_with_the_machine_it_was_offered_to()
 	{
 		var state = State("desktop", Peer("laptop", "Laptop")) with
 		{
-			Sessions = [Make.Session()],
+			Sessions = [Make.ConnectedSession()],
 			Shares = [new Share("share-1", Make.Session(), "laptop", "Physics sandbox")],
 		};
 
@@ -288,7 +318,7 @@ public class TrayMenuTests
 	{
 		var state = State("desktop", Peer("laptop", "Laptop")) with
 		{
-			Sessions = [Make.Session()],
+			Sessions = [Make.ConnectedSession()],
 			Shares = [new Share("share-1", Make.Session(), "laptop", "Physics sandbox")],
 		};
 
@@ -296,5 +326,48 @@ public class TrayMenuTests
 		var offered = items.ToList().FindIndex(i => i.Kind == ETrayItemKind.SharedSession);
 		var offer = items.ToList().FindIndex(i => i.Kind == ETrayItemKind.ShareSession);
 		Assert.True(offered < offer, "The offer row came before what is already offered.");
+	}
+
+	// --- Connecting to a session shared from another machine ---
+
+	private static TrayItem ConnectRow(TrayState state)
+	{
+		return TrayMenu.Build(state).Single(i => i.Kind == ETrayItemKind.ConnectSession);
+	}
+
+	[Fact]
+	public void The_connect_workflow_is_visible_when_no_offer_is_available()
+	{
+		var row = ConnectRow(State("desktop", Peer("laptop", "Laptop")));
+
+		Assert.False(row.Enabled);
+		Assert.Equal(TrayMenu.NoOffersText, row.Text);
+	}
+
+	[Fact]
+	public void A_remote_offer_enables_the_connect_workflow()
+	{
+		var state = State("desktop", Peer("laptop", "Laptop")) with
+		{
+			Offers = [new PeerOffer("share-1", "Physics sandbox")],
+		};
+
+		var row = ConnectRow(state);
+
+		Assert.True(row.Enabled);
+		Assert.Equal(TrayMenu.ConnectText, row.Text);
+	}
+
+	// The command remains actionable so it can explain that a Copilot session must be opened first.
+	[Fact]
+	public void An_offer_can_be_opened_for_guidance_before_a_local_session_exists()
+	{
+		var state = State("desktop", Peer("laptop", "Laptop")) with
+		{
+			Offers = [new PeerOffer("share-1", "Physics sandbox")],
+			Sessions = [],
+		};
+
+		Assert.True(ConnectRow(state).Enabled);
 	}
 }

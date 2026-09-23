@@ -46,7 +46,10 @@ export class BridgeLink
 	{
 		try
 		{
-			await this.Adopt(await this.m_connect(this.m_config.pipe_name, { session: this.m_config.session }));
+			await this.Adopt(await this.m_connect(this.m_config.pipe_name, {
+				session: this.m_config.session,
+				host_session_id: this.m_config.host_session_id,
+			}));
 		}
 		catch (error)
 		{
@@ -80,7 +83,9 @@ export class BridgeLink
 
 			try
 			{
-				await this.Adopt(await this.m_connect(this.m_config.pipe_name, renewal !== null ? { token: renewal } : { session: this.m_config.session }));
+				await this.Adopt(await this.m_connect(this.m_config.pipe_name, renewal !== null
+					? { token: renewal }
+					: { session: this.m_config.session, host_session_id: this.m_config.host_session_id }));
 				return;
 			}
 			catch

@@ -55,7 +55,7 @@ public sealed class SharingTests : IDisposable
 		var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
 		await writer.WriteLineAsync(Make.Hello(token.Secret));
 
-		Assert.True(await Until(() => service.Sessions.Contains(session)), "The session never appeared as connected.");
+		Assert.True(await Until(() => service.Sessions.Any(connected => connected.Session == session)), "The session never appeared as connected.");
 		return session;
 	}
 
@@ -86,6 +86,19 @@ public sealed class SharingTests : IDisposable
 		Assert.Equal(session, offered.Worker);
 		Assert.Equal("laptop", offered.PeerDeviceId);
 		Assert.Equal("Physics sandbox", offered.Label);
+	}
+
+	[Fact]
+	public async Task A_session_cannot_be_offered_twice()
+	{
+		var (service, pipe) = NewService([m_laptop]);
+		var session = await ConnectSession(service, pipe);
+		service.Share(session, "laptop", "Physics sandbox");
+
+		var error = Assert.Throws<ProtocolException>(() => service.Share(session, "laptop", "Duplicate"));
+
+		Assert.Contains("already shared", error.Message);
+		Assert.Single(service.Shares);
 	}
 
 	// An offer to a machine that has not been paired could never be used, because the other end has no key to
@@ -169,7 +182,7 @@ public sealed class SharingTests : IDisposable
 		m_clients[0].Dispose();
 		m_clients.Clear();
 
-		Assert.True(await Until(() => !service.Sessions.Contains(session)), "The session was still reported as connected.");
+		Assert.True(await Until(() => !service.Sessions.Any(connected => connected.Session == session)), "The session was still reported as connected.");
 		Assert.Throws<ProtocolException>(() => service.Share(session, "laptop", "Gone"));
 	}
 

@@ -190,6 +190,9 @@ public sealed class ServiceTests : IDisposable
 			m_cancel.Token);
 		var binding = Control.Read<BindResult>(bind_frame).Binding;
 
+		var remaining_frame = await proxy_client.RequestAsync(EControlKind.Offers, new { }, m_cancel.Token);
+		Assert.Empty(Control.Read<OffersResult>(remaining_frame).Offers);
+
 		var submit_frame = await proxy_client.RequestAsync(
 			EControlKind.Submit,
 			new SubmitRequest(EEnvelopeKind.Task, binding.BindingId, worker, Make.Payload("report the branch")),

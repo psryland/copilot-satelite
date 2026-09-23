@@ -13,12 +13,45 @@ import { Tools } from "./tools.mjs";
 const identity = {
 	pipe_name: `CopilotSatelite.${userInfo().username}`,
 	session: { session_id: null, instance_id: randomUUID().replaceAll("-", "") },
+	host_session_id: null,
 };
 
 let session;
 let host_session_id;
 let runtime;
 let bridge;
+
+// Connects this session to one live offer after either its user or the tray has selected it.
+async function ConnectToOffer(offer, confirm)
+{
+	if (runtime.Role === "worker")
+		throw new Error("This session is already shared with another machine and cannot also drive another session.");
+
+	if (runtime.Bound)
+	{
+		const status = await bridge.Request("status", {});
+		const binding = status.bindings.find(candidate => candidate.binding_id === runtime.BindingId);
+		if (binding?.state === "active")
+			throw new Error("This session is already connected to a session on the other machine.");
+
+		runtime.Detach();
+	}
+
+	if (confirm)
+	{
+		const accepted = await session.ui.confirm(
+			`Connect this session to "${offer.label}" on the paired machine? This session will be able to send it tasks and receive its replies and questions.`);
+		if (!accepted)
+			return false;
+	}
+
+	const result = await bridge.Request("bind", {
+		share_id: offer.share_id,
+		proxy: identity.session,
+	});
+	runtime.Attach(result.binding.binding_id, result.binding.worker, "proxy");
+	return true;
+}
 
 // The handlers run before the session is known to be the connected one, so each checks rather than assuming
 // the surrounding wiring got there first.
@@ -93,16 +126,6 @@ const tools = Tools.map(tool => ({
 				if (runtime.Role === "worker")
 					return Refuse("This session is already shared as a worker and cannot also drive another session.");
 
-				if (runtime.Bound)
-				{
-					const status = await bridge.Request("status", {});
-					const binding = status.bindings.find(candidate => candidate.binding_id === runtime.BindingId);
-					if (binding?.state === "active")
-						return Refuse("This session is already connected to a session on the other machine.");
-
-					runtime.Detach();
-				}
-
 				// Refreshing immediately before confirmation prevents a stale label or withdrawn offer from
 				// being presented as something the human can still choose.
 				const result = await bridge.Request("offers", {});
@@ -110,16 +133,9 @@ const tools = Tools.map(tool => ({
 				if (!offer)
 					return Refuse("That shared session is no longer being offered.");
 
-				const accepted = await session.ui.confirm(
-					`Connect this session to "${offer.label}" on the paired machine? This session will be able to send it tasks and receive its replies and questions.`);
-				if (!accepted)
+				if (!await ConnectToOffer(offer, true))
 					return { resultType: "rejected", textResultForLlm: "Connection declined." };
 
-				const result_binding = await bridge.Request("bind", {
-					share_id: offer.share_id,
-					proxy: identity.session,
-				});
-				runtime.Attach(result_binding.binding.binding_id, result_binding.binding.worker, "proxy");
 				return { resultType: "success", textResultForLlm: `Connected to "${offer.label}".` };
 			}
 			case "satelite_send":
@@ -151,6 +167,7 @@ const tools = Tools.map(tool => ({
 session = await joinSession({ tools });
 host_session_id = session.sessionId;
 identity.session.session_id = Identify(host_session_id);
+identity.host_session_id = host_session_id;
 
 const link = new BridgeLink(identity);
 
@@ -168,6 +185,11 @@ link.OnAttach(async client =>
 
 		return runtime.Deliver(message_id, message);
 	}).catch(() => {}));
+	client.OnConnect(offer => runtime.Schedule(async () =>
+	{
+		await ConnectToOffer(offer, false);
+		await session.log(`Satelite connected this session to "${offer.label}" on ${offer.peer_name}.`);
+	}));
 
 	if (runtime === undefined)
 	{

@@ -59,7 +59,7 @@ public sealed class BridgeService : IDisposable
 	public GrantBook Grants => m_grants;
 
 	// The sessions connected right now, which are the ones that can be offered to a machine.
-	public IReadOnlyCollection<SessionRef> Sessions => m_host.Sessions;
+	public IReadOnlyCollection<ConnectedSession> Sessions => m_host.Sessions;
 
 	// The sessions currently offered to a machine.
 	public IReadOnlyCollection<Share> Shares => m_grants.Shares;
@@ -72,6 +72,20 @@ public sealed class BridgeService : IDisposable
 
 	// Raised when a session connects or disconnects, so the tray offers what is actually there.
 	public event Action? SessionsChanged;
+
+	// Reads the live offers from the connected paired machine.
+	public Task<IReadOnlyList<PeerOffer>> OffersAsync(CancellationToken cancel = default)
+	{
+		return m_host.OffersAsync(cancel);
+	}
+
+	// Connects an offer through the selected local Copilot session.
+	public Task ConnectAsync(SessionRef proxy, PeerOffer offer, string peer_name, CancellationToken cancel = default)
+	{
+		ArgumentNullException.ThrowIfNull(offer);
+		ArgumentException.ThrowIfNullOrWhiteSpace(peer_name);
+		return m_host.ConnectAsync(proxy, offer, peer_name, cancel);
+	}
 
 	// Mints the token one session presents when its extension connects. The token is what proves which session
 	// a connection is; the pipe's own restriction only proves it belongs to this user.
@@ -94,7 +108,7 @@ public sealed class BridgeService : IDisposable
 		if (!Paired().Any(p => p.DeviceId == peer_device_id))
 			throw new ProtocolException("A session can only be offered to a machine this one has paired with.");
 
-		if (!m_host.Sessions.Contains(worker))
+		if (!m_host.Sessions.Any(session => session.Session == worker))
 			throw new ProtocolException("A session can only be offered while it is connected.");
 
 		var share = m_grants.CreateShare(worker, peer_device_id, label);

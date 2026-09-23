@@ -43,6 +43,10 @@ public sealed record SessionRef(string SessionId, string InstanceId)
 	public bool IsValid => Ids.IsId(SessionId) && Ids.IsId(InstanceId);
 }
 
+// A connected session and the host metadata used to describe it. DisplayName is presentation-only; identity,
+// authorization, and routing continue to use Session.
+public sealed record ConnectedSession(SessionRef Session, string? HostSessionId, string? DisplayName = null);
+
 // The worker-side bridge owns the binding; a proxy registration that no longer matches it has no execution authority.
 public sealed record Binding(string BindingId, string ShareId, SessionRef Proxy, SessionRef Worker);
 

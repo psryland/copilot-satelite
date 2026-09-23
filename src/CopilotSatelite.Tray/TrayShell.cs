@@ -10,20 +10,30 @@ internal sealed class TrayShell : IDisposable
 	private readonly MachineStore m_store;
 	private readonly MachineIdentity m_identity;
 	private readonly BridgeService m_bridge;
+	private readonly CopilotSessionNames m_session_names;
 	private readonly CancellationTokenSource m_running = new();
+	private readonly System.Windows.Forms.Timer m_offer_timer;
+	private readonly HashSet<string> m_seen_offers = [];
 	private List<PairedPeer> m_peers;
+	private List<AvailableOffer> m_offers = [];
 	private bool m_adding;
+	private bool m_refreshing_offers;
 
 	public TrayShell()
 	{
 		m_store = new MachineStore(Folder());
 		m_identity = m_store.LoadOrCreate();
 		m_peers = [.. m_store.LoadPeers()];
+		m_session_names = new CopilotSessionNames(Path.Combine(
+			Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+			".copilot",
+			"data.db"));
 
 		// The bridge runs inside this process, so it starts when the icon appears and dies with it. A machine
 		// that is not running its tray application is simply a machine that is not available.
 		m_bridge = new BridgeService(m_identity, new Store(Path.Combine(Folder(), "bridge.db")), m_peers, PipeName);
 		m_bridge.PresenceChanged += On_presence_changed;
+		m_bridge.SessionsChanged += On_sessions_changed;
 		_ = m_bridge.RunAsync(m_running.Token);
 
 		m_icon = new NotifyIcon
@@ -32,11 +42,19 @@ internal sealed class TrayShell : IDisposable
 			Visible = true,
 			ContextMenuStrip = new ContextMenuStrip(),
 		};
+		m_icon.BalloonTipClicked += (_, _) => ConnectSession();
 
 		// The menu is rebuilt as it opens because presence changes while it is closed, and a menu describing a
 		// machine that dropped a minute ago would be worse than none.
 		m_icon.ContextMenuStrip.Opening += (_, _) => Rebuild();
+
+		// Remote offers have no local push channel, so a modest UI-thread poll keeps the tray current without
+		// involving any Copilot session until the user chooses one.
+		m_offer_timer = new System.Windows.Forms.Timer { Interval = 3000 };
+		m_offer_timer.Tick += async (_, _) => await RefreshOffersAsync();
+		m_offer_timer.Start();
 		Rebuild();
+		_ = RefreshOffersAsync();
 	}
 
 	// The local endpoint session extensions connect to. It is per-user rather than per-machine because the
@@ -54,7 +72,10 @@ internal sealed class TrayShell : IDisposable
 		// Stopping the bridge before the icon goes means the paired machine sees the link close rather than
 		// waiting for a connection that is never coming back.
 		m_running.Cancel();
+		m_offer_timer.Stop();
+		m_offer_timer.Dispose();
 		m_bridge.PresenceChanged -= On_presence_changed;
+		m_bridge.SessionsChanged -= On_sessions_changed;
 		m_bridge.Dispose();
 		m_running.Dispose();
 
@@ -68,6 +89,18 @@ internal sealed class TrayShell : IDisposable
 	private void On_presence_changed()
 	{
 		if (m_icon.ContextMenuStrip is { IsHandleCreated: true } menu)
+		{
+			menu.BeginInvoke(() =>
+			{
+				Rebuild();
+				_ = RefreshOffersAsync();
+			});
+		}
+	}
+
+	private void On_sessions_changed()
+	{
+		if (m_icon.ContextMenuStrip is { IsHandleCreated: true } menu)
 			menu.BeginInvoke(Rebuild);
 	}
 
@@ -78,17 +111,34 @@ internal sealed class TrayShell : IDisposable
 			MachineName = m_identity.DisplayName,
 			Peers = m_peers,
 			Presence = m_bridge.Presence(),
-			Sessions = [.. m_bridge.Sessions],
+			Sessions = ConnectedSessions(),
 			Shares = [.. m_bridge.Shares],
+			Offers = [.. m_offers.Select(offer => offer.Offer)],
 			Adding = m_adding,
 		};
+	}
+
+	// Adds current Copilot titles to connected bridge identities only at the presentation boundary.
+	private ConnectedSession[] ConnectedSessions()
+	{
+		return
+		[
+			.. m_bridge.Sessions.Select(session => session with
+			{
+				DisplayName = m_session_names.Find(session.HostSessionId),
+			}),
+		];
 	}
 
 	// Offers a session to a machine. The bridge decides whether the offer is allowed, so a session that
 	// disconnects between the menu opening and the window closing is refused rather than half granted.
 	private void ShareSession()
 	{
-		var sessions = m_bridge.Sessions.ToArray();
+		var sessions =
+		[
+			.. ConnectedSessions().Where(session =>
+				!m_bridge.Shares.Any(share => share.Worker == session.Session)),
+		];
 		var machines = m_peers.ToArray();
 		if (sessions.Length == 0 || machines.Length == 0)
 			return;
@@ -107,6 +157,133 @@ internal sealed class TrayShell : IDisposable
 			MessageBox.Show(
 				$"That session could not be shared.\n\n{error.Message}",
 				"Copilot Satelite",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Warning);
+		}
+
+		Rebuild();
+	}
+
+	// Refreshes remote offers and raises one notification for each offer first observed by this tray process.
+	private async Task RefreshOffersAsync(bool notify = true)
+	{
+		if (m_refreshing_offers)
+			return;
+
+		m_refreshing_offers = true;
+		try
+		{
+			var presence = m_bridge.Presence();
+			var peer = m_peers.SingleOrDefault(candidate =>
+				presence.GetValueOrDefault(candidate.DeviceId) == EPeerPresence.Connected);
+			if (peer is null)
+			{
+				m_offers = [];
+				if (!m_icon.ContextMenuStrip!.Visible)
+					Rebuild();
+
+				return;
+			}
+
+			var offers = await m_bridge.OffersAsync(m_running.Token);
+			m_offers = [.. offers.Select(offer => new AvailableOffer(offer, peer))];
+
+			var new_offers = m_offers.Where(offer => m_seen_offers.Add(offer.Offer.ShareId)).ToArray();
+			if (notify && new_offers.Length != 0)
+			{
+				m_icon.BalloonTipTitle = new_offers.Length == 1
+					? "Shared Copilot session available"
+					: $"{new_offers.Length} shared Copilot sessions available";
+				m_icon.BalloonTipText = new_offers.Length == 1
+					? $"{peer.DisplayName} shared \u201c{new_offers[0].Offer.Label}\u201d. Click to connect."
+					: $"{peer.DisplayName} shared sessions with you. Click to choose one.";
+				m_icon.ShowBalloonTip(7000);
+			}
+
+			if (!m_icon.ContextMenuStrip!.Visible)
+				Rebuild();
+		}
+		catch (OperationCanceledException) when (m_running.IsCancellationRequested)
+		{
+		}
+		catch (ProtocolException)
+		{
+			// The peer can drop between the presence snapshot and the request; the next poll will retry.
+			m_offers = [];
+			if (!m_icon.ContextMenuStrip!.Visible)
+				Rebuild();
+		}
+		catch (Exception error)
+		{
+			System.Diagnostics.Trace.TraceWarning($"Could not refresh shared Copilot sessions: {error}");
+		}
+		finally
+		{
+			m_refreshing_offers = false;
+		}
+	}
+
+	// Connects a live remote offer through the local Copilot session selected by the user.
+	private async void ConnectSession()
+	{
+		var offers = m_offers.ToArray();
+		if (offers.Length == 0)
+		{
+			MessageBox.Show(
+				"No shared sessions are currently available. Ask the other PC to share a session, then try again.",
+				"Connect to a shared session",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Information);
+			return;
+		}
+
+		var sessions = ConnectedSessions();
+		if (sessions.Length == 0)
+		{
+			MessageBox.Show(
+				"Open a Copilot session first, then return here and choose Connect to a shared session.",
+				"Open a Copilot session",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Information);
+			return;
+		}
+
+		using var window = new ConnectForm(offers, sessions);
+		window.ShowDialog();
+		if (window.Connection is not { } connection)
+			return;
+
+		try
+		{
+			using var timeout = CancellationTokenSource.CreateLinkedTokenSource(m_running.Token);
+			timeout.CancelAfter(TimeSpan.FromSeconds(15));
+			await m_bridge.ConnectAsync(
+				connection.proxy,
+				connection.offer.Offer,
+				connection.offer.Peer.DisplayName,
+				timeout.Token);
+			m_offers.RemoveAll(offer => offer.Offer.ShareId == connection.offer.Offer.ShareId);
+			m_icon.BalloonTipTitle = "Shared session connected";
+			m_icon.BalloonTipText = $"The selected Copilot session is now connected to \u201c{connection.offer.Offer.Label}\u201d.";
+			m_icon.ShowBalloonTip(5000);
+			await RefreshOffersAsync(notify: false);
+		}
+		catch (OperationCanceledException) when (m_running.IsCancellationRequested)
+		{
+		}
+		catch (OperationCanceledException)
+		{
+			MessageBox.Show(
+				"The selected Copilot session did not answer. Reload its extensions, then try again.",
+				"Connect to a shared session",
+				MessageBoxButtons.OK,
+				MessageBoxIcon.Warning);
+		}
+		catch (Exception error)
+		{
+			MessageBox.Show(
+				$"The shared session could not be connected.\n\n{error.Message}",
+				"Connect to a shared session",
 				MessageBoxButtons.OK,
 				MessageBoxIcon.Warning);
 		}
@@ -188,6 +365,13 @@ internal sealed class TrayShell : IDisposable
 				{
 					var entry = new ToolStripMenuItem(item.Text) { Enabled = item.Enabled };
 					entry.Click += (_, _) => ShareSession();
+					menu.Items.Add(entry);
+					break;
+				}
+				case ETrayItemKind.ConnectSession:
+				{
+					var entry = new ToolStripMenuItem(item.Text) { Enabled = item.Enabled };
+					entry.Click += (_, _) => ConnectSession();
 					menu.Items.Add(entry);
 					break;
 				}
