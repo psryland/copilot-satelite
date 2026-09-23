@@ -19,17 +19,14 @@ internal sealed class ShareForm : Form
 
 	public ShareForm(IReadOnlyList<SessionRef> sessions, IReadOnlyList<PairedPeer> machines)
 	{
-		Text = "Share a session";
-		Icon = TrayArtwork.Large();
-		StartPosition = FormStartPosition.CenterScreen;
-		ClientSize = new Size(460, 250);
-		MinimizeBox = false;
-		MaximizeBox = false;
-		FormBorderStyle = FormBorderStyle.FixedDialog;
+		DialogVisuals.Configure(this, "Share a session", new Size(520, 430));
 
-		m_sessions = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
-		m_machines = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
-		m_label = new TextBox { Dock = DockStyle.Top };
+		m_sessions = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+		m_machines = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+		m_label = new TextBox();
+		DialogVisuals.StyleField(m_sessions);
+		DialogVisuals.StyleField(m_machines);
+		DialogVisuals.StyleField(m_label);
 
 		foreach (var session in sessions)
 			m_sessions.Items.Add(new SessionChoice(session));
@@ -44,23 +41,42 @@ internal sealed class ShareForm : Form
 		// session and being made to invent a name for it is friction with nothing behind it.
 		m_label.Text = $"{Environment.MachineName} session";
 
-		var share = new Button { Text = "Share", Dock = DockStyle.Bottom, Height = 32 };
-		var cancel = new Button { Text = "Cancel", Dock = DockStyle.Bottom, Height = 32 };
+		var share = new Button { Text = "Share session" };
+		var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
 
 		share.Click += (_, _) => Agree();
-		cancel.Click += (_, _) => Close();
 
-		// Docked controls stack against the edge in the order they are added, so these are added bottom-up to
-		// read top-down.
-		Controls.Add(new Label { Dock = DockStyle.Fill, Padding = new Padding(4, 12, 4, 4), Text = "The other machine sees the name you give it here. It can send work to this session and see the replies until you stop sharing." });
-		Controls.Add(m_label);
-		Controls.Add(new Label { Dock = DockStyle.Top, Height = 20, Text = "Call it" });
-		Controls.Add(m_machines);
-		Controls.Add(new Label { Dock = DockStyle.Top, Height = 20, Text = "Share with" });
-		Controls.Add(m_sessions);
-		Controls.Add(new Label { Dock = DockStyle.Top, Height = 20, Text = "Session" });
-		Controls.Add(share);
-		Controls.Add(cancel);
+		// A regular field grid keeps labels and inputs aligned while allowing Windows to scale the dialog for DPI.
+		var content = new TableLayoutPanel
+		{
+			Dock = DockStyle.Fill,
+			Padding = new Padding(24, 18, 24, 18),
+			ColumnCount = 1,
+			RowCount = 7,
+		};
+		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 24F));
+		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 47F));
+		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 24F));
+		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 47F));
+		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 24F));
+		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 47F));
+		content.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+		content.Controls.Add(DialogVisuals.FieldLabel("Session to share"), 0, 0);
+		content.Controls.Add(m_sessions, 0, 1);
+		content.Controls.Add(DialogVisuals.FieldLabel("Share with"), 0, 2);
+		content.Controls.Add(m_machines, 0, 3);
+		content.Controls.Add(DialogVisuals.FieldLabel("Name shown on the other PC"), 0, 4);
+		content.Controls.Add(m_label, 0, 5);
+		content.Controls.Add(
+			DialogVisuals.InformationPanel("The other PC can send work to this session and see its replies until you stop sharing."),
+			0,
+			6);
+
+		Controls.Add(content);
+		Controls.Add(DialogVisuals.ActionBar(share, cancel));
+		Controls.Add(DialogVisuals.Header(
+			"Share a session",
+			"Choose what to share, who can use it, and the name they will see."));
 
 		AcceptButton = share;
 		CancelButton = cancel;
@@ -93,7 +109,8 @@ internal sealed class ShareForm : Form
 		public override string ToString()
 		{
 			var id = Session.SessionId;
-			return id.Length <= 12 ? id : id[..12];
+			var display_id = id.Length <= 12 ? id : id[..12];
+			return $"Session {display_id}";
 		}
 	}
 

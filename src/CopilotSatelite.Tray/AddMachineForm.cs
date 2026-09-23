@@ -9,9 +9,10 @@ namespace CopilotSatelite.Tray;
 internal sealed class AddMachineForm : Form
 {
 	private readonly MachineIdentity m_identity;
-	private readonly ListBox m_found = new() { Dock = DockStyle.Fill, IntegralHeight = false };
-	private readonly Label m_note = new() { Dock = DockStyle.Top, Height = 48, Padding = new Padding(8, 8, 8, 0) };
-	private readonly Button m_pair = new() { Text = "Pair", Dock = DockStyle.Bottom, Height = 32, Enabled = false };
+	private readonly ListBox m_found = new() { Dock = DockStyle.Fill, IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle };
+	private readonly Label m_note = new();
+	private readonly Label m_searching = new();
+	private readonly Button m_pair = new() { Text = "Pair PCs", Enabled = false };
 	private readonly System.Windows.Forms.Timer m_refresh = new() { Interval = 500 };
 	private readonly CancellationTokenSource m_closing = new();
 	private readonly MulticastChannel? m_channel;
@@ -29,21 +30,51 @@ internal sealed class AddMachineForm : Form
 	{
 		m_identity = identity;
 
-		Text = "Add a machine";
-		Icon = TrayArtwork.Large();
-		StartPosition = FormStartPosition.CenterScreen;
-		ClientSize = new Size(420, 300);
-		MinimizeBox = false;
-		MaximizeBox = false;
-		FormBorderStyle = FormBorderStyle.FixedDialog;
+		DialogVisuals.Configure(this, "Add a PC", new Size(520, 430));
+		m_found.Font = new Font("Segoe UI", 10F, FontStyle.Regular, GraphicsUnit.Point);
+		m_found.ItemHeight = 26;
 
-		Controls.Add(m_found);
-		Controls.Add(m_pair);
-		Controls.Add(m_note);
+		var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
+		var content = new TableLayoutPanel
+		{
+			Dock = DockStyle.Fill,
+			Padding = new Padding(24, 18, 24, 18),
+			ColumnCount = 1,
+			RowCount = 4,
+		};
+		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 66F));
+		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
+		content.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
+
+		m_note.Dock = DockStyle.Fill;
+		m_note.BackColor = DialogVisuals.Information;
+		m_note.ForeColor = DialogVisuals.BodyText;
+		m_note.Padding = new Padding(14, 10, 14, 10);
+		m_note.TextAlign = ContentAlignment.MiddleLeft;
+		m_note.Margin = new Padding(0, 0, 0, 10);
+
+		m_searching.Dock = DockStyle.Fill;
+		m_searching.Text = "Searching for nearby PCs...";
+		m_searching.ForeColor = DialogVisuals.MutedText;
+		m_searching.TextAlign = ContentAlignment.MiddleLeft;
+		m_searching.Margin = new Padding(0, 8, 0, 0);
+
+		content.Controls.Add(m_note, 0, 0);
+		content.Controls.Add(DialogVisuals.FieldLabel("Nearby PCs"), 0, 1);
+		content.Controls.Add(m_found, 0, 2);
+		content.Controls.Add(m_searching, 0, 3);
+
+		Controls.Add(content);
+		Controls.Add(DialogVisuals.ActionBar(m_pair, cancel));
+		Controls.Add(DialogVisuals.Header(
+			"Add a PC",
+			"Open this window on both PCs, then choose one below."));
 
 		m_found.SelectedIndexChanged += (_, _) => Enable_pairing();
 		m_found.DoubleClick += (_, _) => Pair_selected();
 		m_pair.Click += (_, _) => Pair_selected();
+		CancelButton = cancel;
 
 		try
 		{
@@ -63,8 +94,14 @@ internal sealed class AddMachineForm : Form
 		}
 
 		m_note.Text = m_fault is null
-			? $"Open this window on the other machine too.\nThis machine is announcing itself as \u201c{identity.DisplayName}\u201d."
-			: $"This machine cannot be paired on this network.\n{m_fault}";
+			? $"Visible to nearby PCs as \u201c{identity.DisplayName}\u201d."
+			: $"This PC cannot be paired on this network.\n{m_fault}";
+
+		if (m_fault != null)
+		{
+			m_note.BackColor = DialogVisuals.Error;
+			m_searching.Text = "Discovery is unavailable.";
+		}
 
 		if (m_discovery != null)
 			_ = m_discovery.RunAsync(m_closing.Token);
@@ -111,6 +148,9 @@ internal sealed class AddMachineForm : Form
 			m_found.SelectedItem = chosen;
 
 		m_found.EndUpdate();
+		m_searching.Text = wanted.Length == 0
+			? "Searching for nearby PCs..."
+			: $"{wanted.Length} nearby PC{(wanted.Length == 1 ? "" : "s")} found";
 		Enable_pairing();
 	}
 
@@ -213,6 +253,8 @@ internal sealed class AddMachineForm : Form
 	{
 		m_busy = busy;
 		m_found.Enabled = !busy;
+		m_pair.Text = busy ? "Pairing..." : "Pair PCs";
+		UseWaitCursor = busy;
 		Enable_pairing();
 	}
 
