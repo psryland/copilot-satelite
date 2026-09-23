@@ -5,25 +5,29 @@ namespace CopilotSatelite.Tray;
 // Offering one connected session to one paired machine.
 //
 // A session is identified only by the ids its runtime gave it, which are not meaningful to a person, so the
-// label typed here is what the other machine displays. The ids are still shown, because with more than one
-// session connected they are the only way to tell which is which.
+// current Copilot title is shown alongside the source machine. The ids are still shown, because with more than
+// one session connected they are the only way to distinguish duplicate or missing titles.
 internal sealed class ShareForm : Form
 {
 	private readonly ComboBox m_sessions;
 	private readonly ComboBox m_machines;
 	private readonly TextBox m_label;
+	private readonly string m_machine_name;
 
 	// What the user agreed to, or null if they did not. The window reports the decision rather than carrying
 	// it out, so what is granted stays with the part of the application that owns the grants.
 	public (SessionRef worker, string device_id, string label)? Offer { get; private set; }
 
-	public ShareForm(IReadOnlyList<ConnectedSession> sessions, IReadOnlyList<PairedPeer> machines)
+	public ShareForm(IReadOnlyList<ConnectedSession> sessions, IReadOnlyList<PairedPeer> machines, string machine_name)
 	{
+		// The offer name belongs to the source session and source machine rather than to the destination.
+		ArgumentException.ThrowIfNullOrWhiteSpace(machine_name);
+		m_machine_name = machine_name;
 		DialogVisuals.Configure(this, "Share a session", new Size(520, 430));
 
 		m_sessions = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
 		m_machines = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
-		m_label = new TextBox();
+		m_label = new TextBox { ReadOnly = true };
 		DialogVisuals.StyleField(m_sessions);
 		DialogVisuals.StyleField(m_machines);
 		DialogVisuals.StyleField(m_label);
@@ -39,9 +43,9 @@ internal sealed class ShareForm : Form
 		m_sessions.SelectedIndex = 0;
 		m_machines.SelectedIndex = 0;
 
-		// A label is suggested rather than demanded, because the common case is one machine offering its one
-		// session and being made to invent a name for it is friction with nothing behind it.
-		m_label.Text = $"{Environment.MachineName} session";
+		// The shared name follows the selected Copilot session instead of asking the user to maintain a second name.
+		m_sessions.SelectedIndexChanged += (_, _) => RefreshLabel();
+		RefreshLabel();
 
 		var share = new Button { Text = "Share session" };
 		var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
@@ -86,20 +90,22 @@ internal sealed class ShareForm : Form
 
 	private void Agree()
 	{
-		var label = m_label.Text.Trim();
-		if (label.Length == 0)
-		{
-			// An unnamed offer would appear on the other machine as a blank row, which is worse than being
-			// asked for a name.
-			MessageBox.Show(this, "Give the session a name so you can recognise it on the other machine.", "Share a session", MessageBoxButtons.OK, MessageBoxIcon.Information);
-			return;
-		}
-
+		// Recompute at acceptance so the returned value cannot lag behind the selected session.
 		var session = (SessionChoice)m_sessions.SelectedItem!;
 		var machine = (MachineChoice)m_machines.SelectedItem!;
-		Offer = (session.Session, machine.Peer.DeviceId, label);
+		Offer = (session.Session, machine.Peer.DeviceId, SharedSessionNames.Format(session.DisplayName, m_machine_name));
 		DialogResult = DialogResult.OK;
 		Close();
+	}
+
+	// Shows the exact derived name that the destination machine will receive.
+	private void RefreshLabel()
+	{
+		// Selection is established before this handler is attached, but retaining the guard keeps construction safe.
+		if (m_sessions.SelectedItem is not SessionChoice session)
+			return;
+
+		m_label.Text = SharedSessionNames.Format(session.DisplayName, m_machine_name);
 	}
 
 	private sealed class MachineChoice(PairedPeer peer)

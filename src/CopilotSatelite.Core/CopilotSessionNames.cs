@@ -47,3 +47,16 @@ public sealed class CopilotSessionNames
 		}
 	}
 }
+
+// Builds the display-only name used for a session offered to another machine.
+public static class SharedSessionNames
+{
+	// Keeps the source session recognisable while distinguishing copies offered by different machines.
+	public static string Format(string? session_name, string machine_name)
+	{
+		// A missing Copilot title still needs a stable, human-readable fallback.
+		ArgumentException.ThrowIfNullOrWhiteSpace(machine_name);
+		var name = string.IsNullOrWhiteSpace(session_name) ? "Session" : session_name.Trim();
+		return $"{name} [{machine_name.Trim()}]";
+	}
+}

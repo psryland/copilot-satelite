@@ -95,11 +95,13 @@ application was already running. There is nothing to register: any session start
 application did is available to share.
 
 Once both machines are paired, right-click the tray icon and choose **Share a session…**. Pick a
-connected session, pick the machine, and give it a name — the name is what you will see on the
-other machine, so make it one you will recognise.
+connected session and the machine. The other machine sees the current Copilot session title with
+the source machine appended, for example `Shared Session [LAPTOP-HFUFI32S]`; later title changes
+are reflected automatically.
 
 The session itself can do the same thing with `satelite_share`. It asks you to confirm the paired
-machine and label before creating the offer.
+machine before creating the offer; the tray then keeps the offer aligned with the current session
+title.
 
 Sessions are listed by the identifiers their runtime gave them, which are not meaningful. With
 one session connected there is nothing to choose between; with several, the identifier is the

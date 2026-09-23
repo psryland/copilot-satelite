@@ -51,7 +51,14 @@ internal sealed class TrayShell : IDisposable
 		// Remote offers have no local push channel, so a modest UI-thread poll keeps the tray current without
 		// involving any Copilot session until the user chooses one.
 		m_offer_timer = new System.Windows.Forms.Timer { Interval = 3000 };
-		m_offer_timer.Tick += async (_, _) => await RefreshOffersAsync();
+		m_offer_timer.Tick += async (_, _) =>
+		{
+			// Copilot titles can change without a bridge event, so standing shares are refreshed on the existing poll.
+			if (SynchronizeShareNames() && !m_icon.ContextMenuStrip!.Visible)
+				Rebuild();
+
+			await RefreshOffersAsync();
+		};
 		m_offer_timer.Start();
 		Rebuild();
 		_ = RefreshOffersAsync();
@@ -141,7 +148,7 @@ internal sealed class TrayShell : IDisposable
 		if (sessions.Length == 0 || machines.Length == 0)
 			return;
 
-		using var window = new ShareForm(sessions, machines);
+		using var window = new ShareForm(sessions, machines, m_identity.DisplayName);
 		window.ShowDialog();
 		if (window.Offer is not { } offer)
 			return;
@@ -160,6 +167,25 @@ internal sealed class TrayShell : IDisposable
 		}
 
 		Rebuild();
+	}
+
+	// Keeps active offer labels aligned with the current Copilot title of their source session.
+	private bool SynchronizeShareNames()
+	{
+		// A temporarily unavailable metadata database must not replace a useful existing label with a fallback.
+		var sessions = ConnectedSessions()
+			.Where(session => !string.IsNullOrWhiteSpace(session.DisplayName))
+			.ToDictionary(session => session.Session);
+		var changed = false;
+		foreach (var share in m_bridge.Shares)
+		{
+			if (!sessions.TryGetValue(share.Worker, out var session))
+				continue;
+
+			var label = SharedSessionNames.Format(session.DisplayName, m_identity.DisplayName);
+			changed |= m_bridge.RenameShare(share.ShareId, label);
+		}
+		return changed;
 	}
 
 	// Refreshes remote offers and raises one notification for each offer first observed by this tray process.

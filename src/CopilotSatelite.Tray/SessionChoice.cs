@@ -6,6 +6,7 @@ namespace CopilotSatelite.Tray;
 internal sealed class SessionChoice(ConnectedSession session)
 {
 	public SessionRef Session { get; } = session.Session;
+	public string? DisplayName { get; } = session.DisplayName;
 
 	public override string ToString()
 	{

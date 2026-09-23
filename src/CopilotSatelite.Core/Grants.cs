@@ -73,6 +73,28 @@ public sealed class GrantBook
 		}
 	}
 
+	// Replaces only a share's display label without changing the authority or bindings derived from it.
+	public bool RenameShare(string share_id, string label)
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace(share_id);
+		ArgumentException.ThrowIfNullOrWhiteSpace(label);
+
+		// Persist a changed label under the same opaque share identity.
+		lock (m_lock)
+		{
+			if (!m_shares.TryGetValue(share_id, out var share))
+				throw new ProtocolException("Unknown or revoked share.");
+
+			var renamed = share with { Label = label.Trim() };
+			if (renamed == share)
+				return false;
+
+			m_store?.SaveShare(renamed);
+			m_shares[share_id] = renamed;
+			return true;
+		}
+	}
+
 	// Revoking a share also fences its bindings, because continued execution authority would outlive the
 	// permission it was derived from.
 	public IReadOnlyList<Binding> Unshare(string share_id)

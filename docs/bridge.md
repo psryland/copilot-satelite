@@ -322,9 +322,9 @@ will come back. What it does not survive is being offered again: a session that 
 cannot be chosen.
 
 A session is named in the menu by the identifiers its runtime gave it, which mean nothing to a
-person. The label typed when it is offered is what both ends display. The identifiers are still
-shown when choosing, because with more than one session connected they are the only way to tell
-them apart.
+person. The current Copilot title, followed by the source machine in brackets, is what both ends
+display and is refreshed when the title changes. The identifiers are still shown when choosing,
+because names are not identity and two sessions may have the same title.
 
 An offer to a machine that is no longer listed names the identifier rather than inventing a name.
 Such a row should not exist, and making it recognisable is better than making it plausible.

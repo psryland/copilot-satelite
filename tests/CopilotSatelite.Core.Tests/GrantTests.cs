@@ -25,6 +25,21 @@ public class GrantTests
 		Assert.Throws<ProtocolException>(() => m_grants.Bind(Ids.New(), m_proxy));
 	}
 
+	// Renaming presentation data must preserve the opaque authority identity used by existing bindings.
+	[Fact]
+	public void A_share_can_follow_its_session_title_without_replacing_its_identity()
+	{
+		// Update the label after a binding exists to prove no authority is recreated.
+		var share = m_grants.CreateShare(m_worker, "peer-device", "Old name [Laptop]");
+		var binding = m_grants.Bind(share.ShareId, m_proxy);
+
+		Assert.True(m_grants.RenameShare(share.ShareId, "New name [Laptop]"));
+		var renamed = Assert.Single(m_grants.Shares);
+		Assert.Equal(share.ShareId, renamed.ShareId);
+		Assert.Equal("New name [Laptop]", renamed.Label);
+		Assert.Equal(binding, m_grants.Find(binding.BindingId)!.Binding);
+	}
+
 	[Fact]
 	public void A_second_proxy_cannot_attach_to_a_session_that_is_already_bound()
 	{

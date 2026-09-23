@@ -116,6 +116,13 @@ public sealed class BridgeService : IDisposable
 		return share;
 	}
 
+	// Updates the presentation name of an existing offer without replacing its authority identity.
+	public bool RenameShare(string share_id, string label)
+	{
+		// A label change is immediately visible to later peer offer requests.
+		return m_grants.RenameShare(share_id, label);
+	}
+
 	// Withdraws an offer. Any binding derived from it is fenced, so a machine already working through it
 	// cannot carry on with authority the offer no longer grants.
 	public async Task UnshareAsync(string share_id, CancellationToken cancel = default)
