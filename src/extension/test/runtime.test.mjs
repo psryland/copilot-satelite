@@ -61,6 +61,11 @@ function Envelope(kind, payload, extras = {})
 	return { message_id: "d".repeat(32), kind, payload, source: Proxy, target: Worker, ...extras };
 }
 
+function RemoteRequest(prompt, attachments = [])
+{
+	return { prompt, attachments };
+}
+
 test("a role that was never given a name is refused rather than defaulted", () =>
 {
 	assert.throws(() => new SessionRuntime(FakeSession(), FakeBridge(), "observer"), /proxy or worker/);
@@ -103,6 +108,31 @@ test("the first task from a tray-created share establishes the worker role and b
 	assert.equal(bridge.reports[0].state, "admitted");
 });
 
+test("a remote image is delivered as an SDK blob attachment", async () =>
+{
+	const { session, runtime } = Bound("worker");
+	await runtime.Deliver("d".repeat(32), Envelope("task", {
+		prompt: "inspect this",
+		attachments: [{
+			data: "AA==",
+			mime_type: "image/png",
+			display_name: "pixel.png",
+		}],
+	}));
+
+	assert.deepEqual(session.sent[0], {
+		prompt: "inspect this",
+		attachments: [{
+			type: "blob",
+			data: "AA==",
+			mimeType: "image/png",
+			displayName: "pixel.png",
+		}],
+		source: "agent-copilot-satelite",
+		mode: "enqueue",
+	});
+});
+
 test("an explicit reply fallback remains labelled in the local transcript", async () =>
 {
 	const { session, runtime } = Bound("proxy");
@@ -122,7 +152,7 @@ test("an invalid first task is refused without establishing a worker binding", a
 	const runtime = new SessionRuntime(FakeSession(), bridge);
 	await assert.rejects(runtime.Deliver("d".repeat(32), Envelope("task", {}, {
 		binding_id: "b".repeat(32),
-	})), /Wrong role or invalid prompt payload/);
+	})), /remote task must contain prompt text/);
 
 	assert.equal(runtime.Role, null);
 	assert.equal(runtime.Bound, false);
@@ -167,13 +197,13 @@ test("a reply is only sent for a turn that belongs to shared work", async () =>
 test("a provider request resolves when the correlated remote task becomes idle instead of starting a local turn", async () =>
 {
 	const { bridge, session, runtime } = Bound("proxy");
-	const requested = runtime.RequestRemote("profile it");
+	const requested = runtime.RequestRemote(RemoteRequest("profile it"));
 	await new Promise(resolve => setTimeout(resolve, 0));
 
 	const task = bridge.submitted.find(x => x.payload.kind === "task");
 	const task_id = task.payload.message_id;
 	assert.match(task_id, /^[0-9a-f]{32}$/);
-	assert.equal(task.payload.payload.prompt, "profile it");
+	assert.deepEqual(task.payload.payload, RemoteRequest("profile it"));
 
 	await runtime.Deliver("r".repeat(32), Envelope("reply", { prompt: "first" }, {
 		message_id: "r".repeat(32), source: Worker, target: Proxy, task_id,
@@ -200,7 +230,7 @@ test("a provider request resolves when the correlated remote task becomes idle i
 test("a provider task with no assistant text completes successfully with empty content", async () =>
 {
 	const { bridge, runtime } = Bound("proxy");
-	const requested = runtime.RequestRemote("run a silent command");
+	const requested = runtime.RequestRemote(RemoteRequest("run a silent command"));
 	await new Promise(resolve => setTimeout(resolve, 0));
 
 	const task = bridge.submitted.find(x => x.payload.kind === "task");
@@ -214,7 +244,7 @@ test("a provider task with no assistant text completes successfully with empty c
 test("a late provider reply is consumed instead of injected as a user message", async () =>
 {
 	const { bridge, session, runtime } = Bound("proxy");
-	const requested = runtime.RequestRemote("run it");
+	const requested = runtime.RequestRemote(RemoteRequest("run it"));
 	await new Promise(resolve => setTimeout(resolve, 0));
 
 	const task = bridge.submitted.find(x => x.payload.kind === "task");

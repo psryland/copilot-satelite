@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using System.Text;
+using System.Text.Json;
 using CopilotSatelite.Core;
 
 namespace CopilotSatelite.Core.Tests;
@@ -379,6 +380,42 @@ public sealed class LocalEndpointTests : IDisposable
 
 		var received = await connection.ReceiveAsync(m_cancel.Token).WaitAsync(TimeSpan.FromSeconds(10), m_cancel.Token);
 		Assert.Equal(sent.CorrelationId, received!.CorrelationId);
+	}
+
+	// Large image frames stream through the pipe instead of requiring equally large kernel buffers.
+	[Fact]
+	public async Task A_bootstrapped_connection_streams_a_ten_mibibyte_image_frame()
+	{
+		// Establish a real local connection with the same small pipe buffers used by the service.
+		var registry = new BootstrapRegistry();
+		var session = Make.Session();
+		var token = registry.Issue(session);
+		var name = PipeName();
+		var endpoint = new LocalEndpoint(name, registry);
+		using var listener = endpoint.CreateListener();
+		var accept = endpoint.AcceptAsync(listener, m_cancel.Token);
+		using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+		await client.ConnectAsync(m_cancel.Token);
+		var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
+		await writer.WriteLineAsync(Make.Hello(token.Secret));
+		using var connection = await accept;
+
+		// Keep the receiver active while the frame is streamed through bounded kernel buffers.
+		var data = Convert.ToBase64String(new byte[10 * 1024 * 1024]);
+		var payload = JsonSerializer.SerializeToElement(new
+		{
+			prompt = "inspect this",
+			attachments = new[] { new { data, mime_type = "image/png", display_name = "image.png" } },
+		}, Protocol.Json);
+		var request = new SubmitRequest(EEnvelopeKind.Task, Ids.New(), Make.Session(), payload);
+		var sent = Control.Frame(EControlKind.Submit, Ids.New(), request);
+		var receiving = connection.ReceiveAsync(m_cancel.Token);
+		await writer.WriteLineAsync(Control.Serialize(sent).AsMemory(), m_cancel.Token);
+		var received = await receiving.WaitAsync(TimeSpan.FromSeconds(10), m_cancel.Token);
+
+		// The complete frame remains intact despite being much larger than the pipe buffer.
+		Assert.Equal(sent.CorrelationId, received!.CorrelationId);
+		Assert.Equal(data, Control.Read<SubmitRequest>(received).Payload.GetProperty("attachments")[0].GetProperty("data").GetString());
 	}
 
 	[Fact]

@@ -84,9 +84,9 @@ public sealed record FailureResult(string Reason);
 
 public static class Control
 {
-	// A control payload is small by nature; the generous envelope bound would let a session spool an unbounded
-	// request through a channel that has no queue to absorb it.
-	public const int MaxPayloadBytes = 16 * 1024;
+	// A submit request can carry the same image payload as its resulting envelope, so the local and peer
+	// boundaries share one explicit maximum.
+	public const int MaxPayloadBytes = Protocol.MaxPayloadBytes;
 
 	public static ControlFrame Frame<T>(EControlKind kind, string correlation_id, T payload)
 	{
@@ -133,6 +133,9 @@ public static class Control
 
 	public static ControlFrame Deserialize(string text)
 	{
+		if (text.Length > MaxPayloadBytes * 2)
+			throw new ProtocolException("Frame exceeds the maximum control size.");
+
 		ControlFrame? frame;
 		try
 		{

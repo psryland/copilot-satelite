@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LatestUserText, NormalizePrompt, RemoteModelMode, RemoteModelProvider, RemoteModelSelection } from "../remote-provider.mjs";
+import { LatestUserRequest, MaxImageBytes, NormalizePrompt, RemoteModelMode, RemoteModelProvider, RemoteModelSelection, ValidateRemoteRequest } from "../remote-provider.mjs";
 
 test("the provider forwards only the latest user text and returns a native assistant completion", async () =>
 {
 	const prompts = [];
-	const provider = new RemoteModelProvider(async prompt =>
+	const provider = new RemoteModelProvider(async remote_request =>
 	{
-		prompts.push(prompt);
+		prompts.push(remote_request);
 		return "Remote result";
 	});
 	await provider.Start();
@@ -29,7 +29,7 @@ test("the provider forwards only the latest user text and returns a native assis
 		});
 		const body = await response.json();
 
-		assert.deepEqual(prompts, ["profile the application"]);
+		assert.deepEqual(prompts, [{ prompt: "profile the application", attachments: [] }]);
 		assert.equal(body.choices[0].message.role, "assistant");
 		assert.equal(body.choices[0].message.content, "Remote result");
 		assert.equal(body.choices[0].finish_reason, "stop");
@@ -68,15 +68,49 @@ test("streaming responses contain the remote result and a terminal stop", async 
 	}
 });
 
-test("non-text prompt parts are refused until attachment transport exists", () =>
+test("image data URLs become validated remote blob attachments", () =>
 {
-	assert.throws(() => LatestUserText([{
+	const request = LatestUserRequest([{
+		role: "user",
+		content: [
+			{ type: "text", text: "<current_datetime>2026-09-23T23:13:52+12:00</current_datetime>\n\ninspect this\n\n<system_reminder>\nThe user mentioned images and they have been attached to this message in the order they were mentioned.\n</system_reminder>" },
+			{ type: "text", text: "pixel.png" },
+			{ type: "image_url", image_url: { url: "data:image/png;base64,AA==" } },
+		],
+	}]);
+
+	assert.deepEqual(request, {
+		prompt: "inspect this",
+		attachments: [{ data: "AA==", mime_type: "image/png", display_name: "pixel.png" }],
+	});
+});
+
+test("unsupported attachment parts are refused rather than silently omitted", () =>
+{
+	assert.throws(() => LatestUserRequest([{
 		role: "user",
 		content: [
 			{ type: "text", text: "inspect this" },
-			{ type: "image_url", image_url: { url: "data:image/png;base64,AA==" } },
+			{ type: "file", file: { name: "notes.txt" } },
 		],
-	}]), /text prompts only/);
+	}]), /text and image blobs only/);
+});
+
+test("image attachments have a ten MiB decoded limit", () =>
+{
+	const data = Buffer.alloc(MaxImageBytes + 1).toString("base64");
+	assert.throws(() => ValidateRemoteRequest({
+		prompt: "inspect this",
+		attachments: [{ data, mime_type: "image/png" }],
+	}), /exceed/);
+});
+
+test("empty image attachments are refused", () =>
+{
+	assert.throws(() => ValidateRemoteRequest({
+		prompt: "inspect this",
+		attachments: [{ data: "", mime_type: "image/png" }],
+	}), /no data/);
 });
 
 test("host datetime metadata is not forwarded as part of the remote task", () =>

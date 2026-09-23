@@ -73,10 +73,10 @@ public sealed class LocalEndpoint(string pipe_name, BootstrapRegistry registry)
 
 	public NamedPipeServerStream CreateListener()
 	{
-		// The buffers must hold a complete frame. With no buffer every write becomes a rendezvous that blocks
-		// until the peer happens to be mid-read, which deadlocks whenever one side sends before the other has
-		// returned to its read loop.
-		var buffer = Protocol.MaxPayloadBytes * 2;
+		// A modest buffer lets bootstrap and other small frames complete before the peer resumes reading, while
+		// large frames stream through the permanently active read loops without reserving the full protocol
+		// limit twice for every listener.
+		const int buffer = 64 * 1024;
 		return NamedPipeServerStreamAcl.Create(
 			m_pipe_name,
 			PipeDirection.InOut,

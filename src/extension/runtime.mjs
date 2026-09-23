@@ -1,5 +1,6 @@
 import { DecisionArguments, MirrorForm, RequestHash, ResolveRequest } from "./decisions.mjs";
 import { NewId } from "./bridge-client.mjs";
+import { ValidateRemoteRequest } from "./remote-provider.mjs";
 
 // How much unsent work the extension will hold while the bridge is away. Past this the session is told rather
 // than the outbox growing without limit, because unbounded growth turns a visible outage into a hidden one.
@@ -165,10 +166,12 @@ export class SessionRuntime
 	}
 
 	// Sends one provider-backed prompt and resolves with the final reply from its correlated worker turn.
-	async RequestRemote(prompt, signal)
+	async RequestRemote(remote_request, signal)
 	{
 		if (this.m_role !== "proxy" || !this.Bound)
 			throw new Error("This session is not connected to a remote worker.");
+
+		const task = ValidateRemoteRequest(remote_request);
 
 		// Register correlation before submission because the worker can answer before the bridge acknowledges a
 		// fast task back to this process.
@@ -198,7 +201,7 @@ export class SessionRuntime
 				kind: "task",
 				binding_id: this.m_binding_id,
 				target: this.m_peer,
-				payload: { prompt },
+				payload: task,
 			}).catch(error =>
 			{
 				if (!this.m_remote_turns.delete(task_id))
@@ -247,13 +250,15 @@ export class SessionRuntime
 				case "task":
 				case "reply":
 				{
+					const task = message.kind === "task" ? ValidateRemoteRequest(message.payload) : null;
+
 					// A tray-created share does not pass through the extension's share tool, so the first
 					// bridge-authorized task establishes the worker role and its counterpart.
-					if (message.kind === "task" && !this.Bound && typeof message.payload?.prompt === "string")
+					if (task && !this.Bound)
 						this.Attach(message.binding_id, message.source, "worker");
 
 					const expected_role = message.kind === "task" ? "worker" : "proxy";
-					if (this.m_role !== expected_role || typeof message.payload?.prompt !== "string")
+					if (this.m_role !== expected_role || (message.kind === "reply" && typeof message.payload?.prompt !== "string"))
 						throw new Error("Wrong role or invalid prompt payload.");
 
 					// Provider replies remain model output after cancellation or completion, because injecting
@@ -270,11 +275,19 @@ export class SessionRuntime
 					{
 						// A remote task is the user's actual prompt. Only the explicit reply fallback needs a
 						// transport label so it cannot be mistaken for something the local user typed.
-						const prompt = message.kind === "task"
-							? message.payload.prompt
+						const prompt = task
+							? task.prompt
 							: `[Satelite reply]\n${message.payload.prompt}`;
 						runtime_id = await this.m_session.send({
 							prompt,
+							...(task?.attachments.length ? {
+								attachments: task.attachments.map(attachment => ({
+									type: "blob",
+									data: attachment.data,
+									mimeType: attachment.mime_type,
+									...(attachment.display_name ? { displayName: attachment.display_name } : {}),
+								})),
+							} : {}),
 							source: "agent-copilot-satelite", mode: "enqueue",
 						});
 					}

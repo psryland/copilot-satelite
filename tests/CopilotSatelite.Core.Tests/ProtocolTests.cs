@@ -98,6 +98,27 @@ public class ProtocolTests
 	}
 
 	[Fact]
+	public void Ten_mibibytes_of_image_data_fit_through_local_and_peer_frames()
+	{
+		// Base64 expansion and envelope metadata remain below the explicit sixteen MiB wire bound.
+		var data = Convert.ToBase64String(new byte[10 * 1024 * 1024]);
+		var payload = JsonSerializer.SerializeToElement(new
+		{
+			prompt = "inspect this",
+			attachments = new[] { new { data, mime_type = "image/png", display_name = "image.png" } },
+		}, Protocol.Json);
+		var message = Make.Envelope(payload: payload);
+		Protocol.Validate(message);
+
+		var request = new SubmitRequest(message.Kind, message.BindingId, message.Target, payload);
+		var frame = Control.Frame(EControlKind.Submit, Ids.New(), request);
+		var serialized = Control.Serialize(frame);
+
+		Assert.NotEmpty(serialized);
+		Assert.Equal(EControlKind.Submit, Control.Deserialize(serialized).Kind);
+	}
+
+	[Fact]
 	public void A_task_cannot_name_a_parent_because_it_opens_its_own_conversation()
 	{
 		var message = Make.Envelope(EEnvelopeKind.Task) with { TaskId = Ids.New() };

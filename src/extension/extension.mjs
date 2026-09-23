@@ -25,12 +25,12 @@ let remote_model_mode;
 
 // The provider is registered as part of joining the foreground session, so no user model configuration is
 // required. Its request handler becomes usable after the session binds to a worker.
-const remote_provider = new RemoteModelProvider(prompt =>
+const remote_provider = new RemoteModelProvider(remote_request =>
 {
 	if (!runtime)
 		throw new Error("The Satelite runtime is not ready.");
 
-	return runtime.RequestRemote(prompt);
+	return runtime.RequestRemote(remote_request);
 });
 await remote_provider.Start();
 
@@ -208,7 +208,7 @@ session = await joinSession({
 		maxPromptTokens: 128000,
 		maxContextWindowTokens: 128000,
 		maxOutputTokens: 32768,
-		capabilities: { supports: { vision: false, reasoningEffort: false } },
+		capabilities: { supports: { vision: true, reasoningEffort: false } },
 	}],
 });
 host_session_id = session.sessionId;

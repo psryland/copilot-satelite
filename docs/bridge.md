@@ -194,6 +194,12 @@ transcript see the same request the proxy user submitted. The `[Satelite reply]`
 for the explicit non-provider fallback path and should not appear during a healthy remote-model
 request.
 
+Image blobs use the same correlated task. The provider decodes Copilot's `image_url` data parts
+into a transport-neutral base64 attachment carrying its image MIME type and optional display name;
+the worker converts each one back into an SDK blob attachment. A prompt may contain at most
+10 MiB of decoded image data. The JSON frame bound is 16 MiB to cover base64 expansion and
+metadata without making the peer or durable store unbounded.
+
 ## Reconnecting
 
 The extension keeps its runtime across connections and replaces only the connection underneath.

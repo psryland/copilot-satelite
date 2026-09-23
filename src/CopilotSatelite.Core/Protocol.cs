@@ -102,8 +102,9 @@ public static class Protocol
 	// Bumped only for a wire-incompatible change. A peer announcing a different version is refused, not guessed at.
 	public const int Version = 2;
 
-	// Bounds are part of the contract so a peer cannot exhaust local storage with one oversized frame.
-	public const int MaxPayloadBytes = 64 * 1024;
+	// Ten MiB of decoded image data expands by one third in JSON base64. The remaining space covers prompt and
+	// envelope metadata while retaining a hard storage bound for an authenticated peer.
+	public const int MaxPayloadBytes = 16 * 1024 * 1024;
 	public const int MaxQueueDepth = 256;
 
 	// Where a machine listens for its paired machines. Announcements carry the port so this is only the default

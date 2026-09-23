@@ -4,6 +4,8 @@ import { createHash, randomUUID } from "node:crypto";
 export const RemoteProviderName = "satelite";
 export const RemoteModelId = "remote";
 export const RemoteModelSelection = `${RemoteProviderName}/${RemoteModelId}`;
+export const MaxImageBytes = 10 * 1024 * 1024;
+const MaxProviderRequestBytes = 32 * 1024 * 1024;
 
 // Presents one bound Satelite worker as an OpenAI-compatible model served only on loopback.
 export class RemoteModelProvider
@@ -75,8 +77,8 @@ export class RemoteModelProvider
 			}
 
 			const body = await ReadJson(request);
-			const prompt = NormalizePrompt(LatestUserText(body.messages));
-			const content = await this.Request(body, prompt);
+			const remote_request = LatestUserRequest(body.messages);
+			const content = await this.Request(body, remote_request);
 			if (body.stream === true)
 			{
 				this.Stream(response, content, body.model);
@@ -92,7 +94,7 @@ export class RemoteModelProvider
 	}
 
 	// Reuses the same remote turn when Copilot retries an identical inference request.
-	async Request(body, prompt)
+	async Request(body, remote_request)
 	{
 		const key = createHash("sha256").update(JSON.stringify({
 			model: body.model,
@@ -103,7 +105,7 @@ export class RemoteModelProvider
 			return await existing;
 
 		// The complete message history distinguishes a deliberate repeated prompt from an HTTP retry.
-		const pending = Promise.resolve().then(() => this.m_request_remote(prompt));
+		const pending = Promise.resolve().then(() => this.m_request_remote(remote_request));
 		this.m_requests.set(key, pending);
 		if (this.m_requests.size > 32)
 			this.m_requests.delete(this.m_requests.keys().next().value);
@@ -191,14 +193,21 @@ export class RemoteModelMode
 async function ReadJson(request)
 {
 	const parts = [];
+	let length = 0;
 	for await (const part of request)
+	{
+		length += part.length;
+		if (length > MaxProviderRequestBytes)
+			throw new Error(`The model request exceeds the ${MaxProviderRequestBytes} byte limit.`);
+
 		parts.push(part);
+	}
 
 	return JSON.parse(Buffer.concat(parts).toString("utf8"));
 }
 
-// Extracts the newest text-only user message; images and other content wait for the attachment milestone.
-export function LatestUserText(messages)
+// Extracts the newest user prompt and its image blobs from Copilot's OpenAI-compatible message.
+export function LatestUserRequest(messages)
 {
 	if (!Array.isArray(messages))
 		throw new Error("The model request did not contain a message list.");
@@ -208,29 +217,127 @@ export function LatestUserText(messages)
 		throw new Error("The model request did not contain a user prompt.");
 
 	if (typeof message.content === "string" && message.content.trim().length !== 0)
-		return message.content;
+		return ValidateRemoteRequest({ prompt: NormalizePrompt(message.content), attachments: [] });
 
 	if (Array.isArray(message.content))
 	{
-		const unsupported = message.content.filter(part => !["text", "input_text"].includes(part?.type));
+		const unsupported = message.content.filter(part => !["text", "input_text", "image_url"].includes(part?.type));
 		if (unsupported.length !== 0)
-			throw new Error("The Satelite remote model prototype currently supports text prompts only.");
+			throw new Error("The Satelite remote model supports text and image blobs only.");
 
-		const text = message.content
-			.map(part => part.text)
-			.filter(part => typeof part === "string" && part.length !== 0)
-			.join("\n");
-		if (text.trim().length !== 0)
-			return text;
+		const text = [];
+		const attachments = [];
+		for (let index = 0; index !== message.content.length; ++index)
+		{
+			const part = message.content[index];
+			if (part.type === "image_url")
+			{
+				attachments.push(ImageAttachment(part, ImageDisplayName(message.content[index - 1])));
+				continue;
+			}
+
+			if (typeof part.text !== "string" || part.text.length === 0)
+				continue;
+
+			if (message.content[index + 1]?.type === "image_url" && IsImageDisplayName(part.text))
+				continue;
+
+			text.push(part.text);
+		}
+
+		const prompt = NormalizePrompt(text.join("\n"));
+		if (prompt.trim().length !== 0 || attachments.length !== 0)
+			return ValidateRemoteRequest({ prompt, attachments });
 	}
 
-	throw new Error("The model request contained no text to send to the remote session.");
+	throw new Error("The model request contained no prompt or image to send to the remote session.");
 }
 
 // Removes host-generated metadata that is useful to the local runtime but is not part of the user's prompt.
 export function NormalizePrompt(prompt)
 {
-	return prompt.replace(/^<current_datetime>[^<]*<\/current_datetime>\s*/u, "");
+	return prompt
+		.replace(/^<current_datetime>[^<]*<\/current_datetime>\s*/u, "")
+		.replace(/\s*<system_reminder>\s*The user mentioned images and they have been attached to this message in the order they were mentioned\.\s*<\/system_reminder>\s*$/u, "");
+}
+
+// Validates the transport object at both extension trust boundaries.
+export function ValidateRemoteRequest(remote_request)
+{
+	const source_attachments = remote_request?.attachments ?? [];
+	if (!remote_request || typeof remote_request.prompt !== "string" || !Array.isArray(source_attachments))
+		throw new Error("A remote task must contain prompt text and an optional attachment list.");
+
+	let total = 0;
+	const attachments = source_attachments.map((attachment, index) =>
+	{
+		if (!attachment || typeof attachment.data !== "string" || typeof attachment.mime_type !== "string" ||
+			(attachment.display_name !== undefined && typeof attachment.display_name !== "string"))
+			throw new Error(`Remote image ${index + 1} is malformed.`);
+
+		if (!/^image\/[a-z0-9.+-]+$/iu.test(attachment.mime_type))
+			throw new Error(`Remote image ${index + 1} has an invalid MIME type.`);
+
+		total += Base64Bytes(attachment.data);
+		return {
+			data: attachment.data,
+			mime_type: attachment.mime_type,
+			...(attachment.display_name ? { display_name: attachment.display_name } : {}),
+		};
+	});
+
+	if (total > MaxImageBytes)
+		throw new Error(`Image attachments exceed the ${MaxImageBytes} byte limit.`);
+
+	if (remote_request.prompt.trim().length === 0 && attachments.length === 0)
+		throw new Error("A remote task must contain prompt text or an image.");
+
+	return { prompt: remote_request.prompt, attachments };
+}
+
+// Converts one OpenAI data URL into the SDK-independent transport representation.
+function ImageAttachment(part, display_name)
+{
+	const url = part.image_url?.url;
+	if (typeof url !== "string")
+		throw new Error("An image part did not contain a data URL.");
+
+	const match = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/]*={0,2})$/iu.exec(url);
+	if (!match)
+		throw new Error("The Satelite remote model accepts base64 image data URLs only.");
+
+	return {
+		data: match[2],
+		mime_type: match[1].toLowerCase(),
+		...(display_name ? { display_name } : {}),
+	};
+}
+
+// Copilot emits an attachment's display name as the text part immediately before its image part.
+function ImageDisplayName(part)
+{
+	return part && ["text", "input_text"].includes(part.type) && IsImageDisplayName(part.text)
+		? part.text
+		: undefined;
+}
+
+function IsImageDisplayName(text)
+{
+	return typeof text === "string" && text.length <= 260 && !/[\r\n]/u.test(text) &&
+		/\.(?:avif|bmp|gif|jpe?g|png|webp)$/iu.test(text);
+}
+
+// Rejects malformed base64 instead of accepting Node's permissive partial decoding.
+function Base64Bytes(data)
+{
+	if (!/^(?:[a-z0-9+/]{4})*(?:[a-z0-9+/]{2}==|[a-z0-9+/]{3}=)?$/iu.test(data))
+		throw new Error("A remote image contains invalid base64 data.");
+
+	if (data.length === 0)
+		throw new Error("A remote image contains no data.");
+
+	const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+	return data.length / 4 * 3 - padding;
 }
 
 // Builds one complete OpenAI chat response around the remote worker's final text.
