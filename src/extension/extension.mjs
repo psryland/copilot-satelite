@@ -5,6 +5,7 @@ import { Identify } from "./identity.mjs";
 import { BridgeLink } from "./link.mjs";
 import { PeerDeviceId } from "./peer-status.mjs";
 import { SessionRuntime } from "./runtime.mjs";
+import { RemoteModelId, RemoteModelMode, RemoteModelProvider, RemoteModelSelection, RemoteProviderName } from "./remote-provider.mjs";
 import { Tools } from "./tools.mjs";
 
 // The bridge cannot know a session before it exists, so the session names itself on connect instead of being
@@ -20,6 +21,18 @@ let session;
 let host_session_id;
 let runtime;
 let bridge;
+let remote_model_mode;
+
+// The provider is registered as part of joining the foreground session, so no user model configuration is
+// required. Its request handler becomes usable after the session binds to a worker.
+const remote_provider = new RemoteModelProvider(prompt =>
+{
+	if (!runtime)
+		throw new Error("The Satelite runtime is not ready.");
+
+	return runtime.RequestRemote(prompt);
+});
+await remote_provider.Start();
 
 // Connects this session to one live offer after either its user or the tray has selected it.
 async function ConnectToOffer(offer, confirm)
@@ -35,6 +48,7 @@ async function ConnectToOffer(offer, confirm)
 			throw new Error("This session is already connected to a session on the other machine.");
 
 		runtime.Detach();
+		await remote_model_mode.Restore();
 	}
 
 	if (confirm)
@@ -45,12 +59,21 @@ async function ConnectToOffer(offer, confirm)
 			return false;
 	}
 
-	const result = await bridge.Request("bind", {
-		share_id: offer.share_id,
-		proxy: identity.session,
-	});
-	runtime.Attach(result.binding.binding_id, result.binding.worker, "proxy");
-	return true;
+	await remote_model_mode.Activate();
+	try
+	{
+		const result = await bridge.Request("bind", {
+			share_id: offer.share_id,
+			proxy: identity.session,
+		});
+		runtime.Attach(result.binding.binding_id, result.binding.worker, "proxy");
+		return true;
+	}
+	catch (error)
+	{
+		await remote_model_mode.Restore();
+		throw error;
+	}
 }
 
 // The handlers run before the session is known to be the connected one, so each checks rather than assuming
@@ -79,7 +102,10 @@ const tools = Tools.map(tool => ({
 				const status = await bridge.Request("status", {});
 				const binding = status.bindings.find(candidate => candidate.binding_id === runtime.BindingId);
 				if (runtime.Bound && (!binding || binding.state !== "active"))
+				{
 					runtime.Detach();
+					await remote_model_mode.Restore();
+				}
 
 				return { resultType: "success", textResultForLlm: JSON.stringify(status) };
 			}
@@ -148,6 +174,7 @@ const tools = Tools.map(tool => ({
 				if (!binding || binding.state !== "active")
 				{
 					runtime.Detach();
+					await remote_model_mode.Restore();
 					return Refuse(binding?.reason
 						? `This connection is no longer active (${binding.reason}). Bind an offered session before sending more work.`
 						: "This connection is no longer known to the bridge. Bind an offered session before sending more work.");
@@ -164,8 +191,28 @@ const tools = Tools.map(tool => ({
 	},
 }));
 
-session = await joinSession({ tools });
+session = await joinSession({
+	tools,
+	providers: [{
+		name: RemoteProviderName,
+		type: "openai",
+		wireApi: "completions",
+		baseUrl: remote_provider.BaseUrl,
+	}],
+	models: [{
+		id: RemoteModelId,
+		provider: RemoteProviderName,
+		wireModel: RemoteModelId,
+		modelId: "gpt-5.4-mini",
+		name: "Satelite Remote Session",
+		maxPromptTokens: 128000,
+		maxContextWindowTokens: 128000,
+		maxOutputTokens: 32768,
+		capabilities: { supports: { vision: false, reasoningEffort: false } },
+	}],
+});
 host_session_id = session.sessionId;
+remote_model_mode = new RemoteModelMode(session);
 identity.session.session_id = Identify(host_session_id);
 identity.host_session_id = host_session_id;
 
@@ -205,14 +252,19 @@ link.OnAttach(async client =>
 
 // Reconnecting needs nothing but the tray application running, so it says plainly that nothing this session
 // produces can leave the machine until that is true again, rather than appearing to still be sharing.
-link.OnGone(error => void session.log(
-	`Satelite lost its bridge connection and cannot re-establish it (${error.message}). Start the Satelite tray application, then restart this session to share it again.`,
-	{ level: "error" }));
+link.OnGone(error => void runtime.Schedule(async () =>
+{
+	runtime.Detach();
+	await remote_model_mode.Restore();
+	await session.log(
+		`Satelite lost its bridge connection and cannot re-establish it (${error.message}). Start the Satelite tray application, then restart this session to share it again.`,
+		{ level: "error" });
+}));
 
 await link.Start();
 
 process.once("SIGTERM", () =>
 {
 	link.Stop();
-	process.exit(0);
+	void remote_provider.Dispose().finally(() => process.exit(0));
 });

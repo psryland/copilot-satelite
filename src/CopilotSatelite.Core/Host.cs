@@ -308,7 +308,16 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 
 	private async Task<SubmitResult> SubmitAsync(SessionChannel channel, SubmitRequest request, CancellationToken cancel)
 	{
-		var message = Build(channel.Session, Ids.New(), request.Kind, request.BindingId, request.Target, request.Payload, request.TaskId, request.ReplyToId, request.Decision);
+		// A provider-backed task chooses its identifier before submission so a very fast reply cannot beat local
+		// correlation setup. The bridge still owns sequencing and refuses reuse.
+		var message_id = request.MessageId ?? Ids.New();
+		if (!Ids.IsId(message_id))
+			throw new ProtocolException("A submitted message identifier must be 32-character lowercase hex.");
+
+		if (m_store.Find(message_id) is not null)
+			throw new ProtocolException("A submitted message identifier has already been used.");
+
+		var message = Build(channel.Session, message_id, request.Kind, request.BindingId, request.Target, request.Payload, request.TaskId, request.ReplyToId, request.Decision);
 		return await DispatchAsync(message, cancel).ConfigureAwait(false);
 	}
 

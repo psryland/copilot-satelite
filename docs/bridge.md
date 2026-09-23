@@ -161,6 +161,28 @@ Which one it is cannot be known when the session starts, so it starts as neither
 everything. Being offered to a machine makes it the worker; binding to another machine's offer
 makes it the proxy. Whichever happens first fixes it, and the other is then refused.
 
+### Remote model routing
+
+The proxy extension exposes a loopback OpenAI-compatible model provider to its own Copilot
+session. Binding selects that model after remembering the exact previous model configuration.
+Copilot then sends an ordinary inference request to the provider, which extracts the latest text
+prompt and submits it as a correlated task to the worker. Worker assistant messages are collected
+until the matching turn ends and are returned as the provider's assistant completion. Correlated
+replies are consumed by the provider path instead of being injected as new local user messages.
+
+The task message identifier is chosen by the proxy before submission, then validated for
+uniqueness by the bridge. Installing correlation before dispatch prevents a fast worker reply
+from arriving before the proxy knows which provider request owns it.
+
+Copilot may retry a failed model request. The provider hashes the complete model and message
+request and reuses the same pending remote turn for an identical retry, so a transport retry does
+not repeat expensive remote work. A later intentional repetition normally has different
+conversation history and therefore a different hash.
+
+The provider is registered by the installed extension and listens only on an ephemeral
+`127.0.0.1` port. No persistent provider configuration or externally reachable model endpoint is
+created. The remembered model is restored if binding fails or ends.
+
 ## Reconnecting
 
 The extension keeps its runtime across connections and replaces only the connection underneath.

@@ -248,6 +248,24 @@ public sealed class HostTests : IAsyncLifetime
 		Assert.Equal(EEnvelopeKind.Task, sent.Kind);
 	}
 
+	// A provider must establish correlation before dispatch because a fast worker can answer immediately.
+	[Fact]
+	public async Task A_session_can_choose_a_new_message_identifier_before_submitting_work()
+	{
+		// Preserve the caller's fresh opaque identifier while the bridge retains sequence ownership.
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+		var message_id = Ids.New();
+
+		using var client = await JoinAsync(proxy);
+		var request = TaskFor(binding, worker) with { MessageId = message_id };
+		var frame = await client.RequestAsync(EControlKind.Submit, request, m_cancel.Token);
+
+		Assert.Equal(message_id, Control.Read<SubmitResult>(frame).MessageId);
+		Assert.Equal(message_id, Assert.Single(m_peer.Sent).MessageId);
+	}
+
 	// A session never states who it is. The bridge stamps the source from the connection, so a compromised or
 	// confused session cannot attribute work to a neighbour.
 	[Fact]

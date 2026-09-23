@@ -44,6 +44,10 @@ The extension is installed in:
 %USERPROFILE%\.copilot\extensions\copilot-satelite
 ```
 
+The extension includes the experimental Satelite model provider. It registers the provider with
+each Copilot session at runtime, so there is no separate model-provider configuration to install
+or maintain.
+
 Copilot sessions load extensions only when they start. Start a new session after installing or
 updating Satelite.
 
@@ -111,12 +115,24 @@ In the existing Copilot session on the other machine:
 
 1. Use `satelite_offers` to list the live offers that machine is allowed to see.
 2. Use `satelite_bind` with the displayed `share_id`. Confirm the session label when Copilot asks.
-3. Use `satelite_send` to send a task. Later calls send follow-ups through the same binding.
-4. Use `satelite_status` to inspect the connection without sending anything.
+3. Type an ordinary text prompt. Binding selects the `satelite/remote` model automatically, so the
+   prompt runs in the shared session and its reply appears as the local assistant response.
+4. Use `satelite_send` when explicit task submission is preferable, or `satelite_status` to inspect
+   the connection without sending anything.
 
 Binding does not start a replacement agent or a new session. It connects the two Copilot sessions
-that are already open. The owning session receives the task in the background and its replies,
-progress and questions return to the sending session.
+that are already open. The local session is a facade while the binding is active: the owning
+session receives each ordinary text prompt, performs its reasoning and tool work on the remote
+machine, and returns the final reply through the local model-provider request. The model that was
+selected before binding is restored when binding fails, is revoked, becomes stale, or the local
+bridge permanently disappears.
+
+This provider mode is experimental. It currently accepts text only; images and other prompt
+attachments are rejected rather than silently omitted. Copilot still lists the local facade
+session rather than adding the remote session to its global session list. Long-running work,
+request cancellation, and auxiliary model calls such as title generation and compaction need
+more two-machine testing. The current streaming response begins when the remote turn completes,
+so it does not yet provide keepalive or progress chunks during a long profiling or UI task.
 
 To stop sharing, click the offer's row in the menu and confirm. Anything the other machine is
 doing through it stops immediately. The other session learns that the binding is gone on its next

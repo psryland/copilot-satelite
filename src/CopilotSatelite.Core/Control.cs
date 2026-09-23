@@ -48,6 +48,7 @@ public sealed record ConnectNotice(string ShareId, string Label, string PeerName
 // its own could overwrite a neighbour's place in the stream.
 public sealed record SubmitRequest(EEnvelopeKind Kind, string BindingId, SessionRef Target, JsonElement Payload)
 {
+	public string? MessageId { get; init; }
 	public string? TaskId { get; init; }
 	public string? ReplyToId { get; init; }
 	public DecisionRef? Decision { get; init; }

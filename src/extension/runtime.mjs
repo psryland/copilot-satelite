@@ -1,4 +1,5 @@
 import { DecisionArguments, MirrorForm, RequestHash, ResolveRequest } from "./decisions.mjs";
+import { NewId } from "./bridge-client.mjs";
 
 // How much unsent work the extension will hold while the bridge is away. Past this the session is told rather
 // than the outbox growing without limit, because unbounded growth turns a visible outage into a hidden one.
@@ -31,6 +32,7 @@ export class SessionRuntime
 		this.m_progress = new Map();
 		this.m_requests = new Map();
 		this.m_mirrors = new Map();
+		this.m_remote_turns = new Map();
 		this.m_seen = new Set();
 		this.m_turn = null;
 		this.m_last_error = null;
@@ -121,6 +123,12 @@ export class SessionRuntime
 		this.m_requests.clear();
 		this.m_turn = null;
 
+		// A provider request cannot complete through a binding that no longer exists.
+		for (const turn of this.m_remote_turns.values())
+			turn.reject(new Error("The remote session disconnected before completing the turn."));
+
+		this.m_remote_turns.clear();
+
 		// A mirrored question cannot remain actionable after its authority is gone. Withdrawal is best effort
 		// because the host may not have assigned the local form an identifier yet; the resolved flag still makes
 		// any later human answer inert.
@@ -152,6 +160,48 @@ export class SessionRuntime
 			task_id: task?.task_id ?? task?.message_id ?? undefined, ...extras,
 		});
 		await this.Flush();
+	}
+
+	// Sends one provider-backed prompt and resolves with the final reply from its correlated worker turn.
+	async RequestRemote(prompt, signal)
+	{
+		if (this.m_role !== "proxy" || !this.Bound)
+			throw new Error("This session is not connected to a remote worker.");
+
+		// Register correlation before submission because the worker can answer before the bridge acknowledges a
+		// fast task back to this process.
+		const task_id = NewId();
+		return await new Promise((resolve, reject) =>
+		{
+			const aborted = () =>
+			{
+				this.m_remote_turns.delete(task_id);
+				reject(new Error("The local model request was cancelled before the remote turn completed."));
+			};
+			if (signal?.aborted)
+			{
+				aborted();
+				return;
+			}
+
+			const turn = { replies: [], resolve, reject, signal, aborted };
+			this.m_remote_turns.set(task_id, turn);
+			signal?.addEventListener("abort", aborted, { once: true });
+			void this.m_bridge.Request("submit", {
+				message_id: task_id,
+				kind: "task",
+				binding_id: this.m_binding_id,
+				target: this.m_peer,
+				payload: { prompt },
+			}).catch(error =>
+			{
+				if (!this.m_remote_turns.delete(task_id))
+					return;
+
+				signal?.removeEventListener("abort", aborted);
+				reject(error);
+			});
+		});
 	}
 
 	// Attaches the session to a replacement bridge connection and sends whatever it produced during the
@@ -195,6 +245,14 @@ export class SessionRuntime
 					if (this.m_role !== expected_role || typeof message.payload.prompt !== "string")
 						throw new Error("Wrong role or invalid prompt payload.");
 
+					// A provider-backed proxy consumes replies as model output instead of starting a local turn.
+					if (message.kind === "reply" && this.m_remote_turns.has(message.task_id))
+					{
+						this.m_remote_turns.get(message.task_id).replies.push(message.payload.prompt);
+						report("handled");
+						return;
+					}
+
 					let runtime_id;
 					try
 					{
@@ -229,6 +287,18 @@ export class SessionRuntime
 				}
 				case "status":
 				{
+					// The worker's turn boundary completes the pending model request with all final reply text.
+					const turn = this.m_remote_turns.get(message.task_id);
+					if (turn && message.payload.state === "turn_ended")
+					{
+						this.m_remote_turns.delete(message.task_id);
+						turn.signal?.removeEventListener("abort", turn.aborted);
+						if (turn.replies.length === 0)
+							turn.reject(new Error("The remote session ended its turn without an assistant reply."));
+						else
+							turn.resolve(turn.replies.join("\n\n"));
+					}
+
 					await this.Resolved(message.payload);
 					await this.m_session.log(`Satelite: the remote session ${this.Describe(message.payload)}.`);
 					break;

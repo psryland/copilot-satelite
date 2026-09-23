@@ -121,6 +121,31 @@ test("a reply is only sent for a turn that belongs to shared work", async () =>
 	assert.equal(replies[0].payload.payload.prompt, "answer");
 });
 
+test("a provider request resolves with the correlated remote turn instead of starting a local turn", async () =>
+{
+	const { bridge, session, runtime } = Bound("proxy");
+	const requested = runtime.RequestRemote("profile it");
+	await new Promise(resolve => setTimeout(resolve, 0));
+
+	const task = bridge.submitted.find(x => x.payload.kind === "task");
+	const task_id = task.payload.message_id;
+	assert.match(task_id, /^[0-9a-f]{32}$/);
+	assert.equal(task.payload.payload.prompt, "profile it");
+
+	await runtime.Deliver("r".repeat(32), Envelope("reply", { prompt: "first" }, {
+		message_id: "r".repeat(32), source: Worker, target: Proxy, task_id,
+	}));
+	await runtime.Deliver("s".repeat(32), Envelope("reply", { prompt: "second" }, {
+		message_id: "s".repeat(32), source: Worker, target: Proxy, task_id,
+	}));
+	await runtime.Deliver("t".repeat(32), Envelope("status", { state: "turn_ended" }, {
+		message_id: "t".repeat(32), source: Worker, target: Proxy, task_id,
+	}));
+
+	assert.equal(await requested, "first\n\nsecond");
+	assert.equal(session.sent.length, 0);
+});
+
 // The point of exporting progress at all is that the remote human can see the session is alive. The point of
 // exporting only this much is that the work's content stays where it was given.
 test("progress carries tool names and a count, and nothing the tool was given or returned", async () =>

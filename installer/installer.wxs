@@ -110,6 +110,9 @@
 			<Component Id="ExtensionPeerStatusComponent" Directory="EXTENSIONFOLDER" Guid="8F4535FB-9206-4219-97C0-03A7BAD3E4BD">
 				<File Id="ExtensionPeerStatus" Source="$(var.TargetDir)\extension\peer-status.mjs" KeyPath="yes" />
 			</Component>
+			<Component Id="ExtensionRemoteProviderComponent" Directory="EXTENSIONFOLDER" Guid="8E23914D-21AF-41DE-B269-FAB6B742EDE7">
+				<File Id="ExtensionRemoteProvider" Source="$(var.TargetDir)\extension\remote-provider.mjs" KeyPath="yes" />
+			</Component>
 			<Component Id="ExtensionRuntimeComponent" Directory="EXTENSIONFOLDER" Guid="F5BA78CE-986C-46C6-A6FF-DF52A418D6C6">
 				<File Id="ExtensionRuntime" Source="$(var.TargetDir)\extension\runtime.mjs" KeyPath="yes" />
 			</Component>
