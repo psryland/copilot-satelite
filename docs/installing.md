@@ -1,81 +1,87 @@
 # Installing Copilot Satelite
 
-Copilot Satelite installs into your own user profile. There is nothing to elevate, nothing is
-shared with other accounts on the machine, and nothing is written outside two folders and one
-registry value. The single setup executable contains the complete application and session
-extension, so there are no adjacent files to unpack or keep together.
+Copilot Satelite uses a standard Windows Installer package. It installs for the current Windows
+account, needs no administrator access, and includes both the self-contained tray application and
+the matching Copilot session extension.
 
-Install it on **both** machines. They are identical; neither is a server.
+Install the same MSI on **both** machines. Neither machine is permanently the server.
+
+## Building the installer
+
+From the repository root:
+
+```powershell
+dotnet script tools\Publish.csx
+```
+
+The first build downloads WiX 3.14 into the ignored `tools\wix\wix` directory. The distributable
+is written to:
+
+```text
+artifacts\CopilotSateliteInstaller_v<version>.msi
+```
+
+The MSI contains a self-contained .NET application, so the destination PC does not need .NET or
+WiX installed.
 
 ## Installing
 
-1. Build the setup executable, or take one that was built earlier:
+1. Quit Copilot Satelite from the notification area if an older copy is running.
+2. Run the MSI.
+3. Review the feature choices. The application and Copilot extension are required; **Start
+   Copilot Satelite when I sign in** is optional.
+4. Complete the wizard and optionally launch Satelite from the final page.
 
-   ```powershell
-   dotnet script tools/Publish.csx
-   ```
+The application is installed in:
 
-   This writes `artifacts/CopilotSatelite-Setup.exe`. It is self-contained, so .NET does not need
-   to be installed on the machine that runs it.
+```text
+%LOCALAPPDATA%\Programs\CopilotSatelite
+```
 
-2. Run:
+The extension is installed in:
 
-   ```powershell
-   .\CopilotSatelite-Setup.exe
-   ```
+```text
+%USERPROFILE%\.copilot\extensions\copilot-satelite
+```
 
-3. Answer the two questions: whether to install, and whether to start at sign-in.
+Copilot sessions load extensions only when they start. Start a new session after installing or
+updating Satelite.
 
-Setup extracts its embedded payload to a unique temporary directory, runs the existing installer,
-waits for it to finish, and removes the temporary files. The application is copied to
-`%LOCALAPPDATA%\Programs\CopilotSatelite`.
+### Migrating from the pre-MSI build
 
-### Windows will warn you
+Version 0.5 used a custom installer and is not registered with Windows Installer. Remove it once
+before installing the 0.6 MSI:
 
-This build is not signed. The first time you run it, Windows SmartScreen says the publisher is
-unknown and offers only a **Don't run** button; **More info** reveals **Run anyway**. That
-warning is accurate — nothing about this application proves who built it. Signing it needs a
-code-signing certificate, which is a purchase, not a code change.
+```powershell
+& "$env:LOCALAPPDATA\Programs\CopilotSatelite\CopilotSatelite.exe" --uninstall
+```
 
-## Starting it at sign-in
-
-Choosing yes during installation adds one value named `CopilotSatelite` under
-`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. Removing the application
-removes that value. You can also turn it off yourself in **Settings → Apps → Startup**, which the
-application will not fight with.
-
-An update keeps whatever you chose; it does not ask again and does not turn itself on.
+Choose to keep the machine identity and paired machines. The MSI does not remove or migrate the
+legacy installation automatically.
 
 ## Updating
 
-Run a newer `CopilotSatelite-Setup.exe`. It replaces the installed files and keeps the version it
-replaced, so an update that turns out not to work can be undone:
+Run an MSI with a higher three-part version. Windows Installer replaces the installed application
+and extension while preserving data under `%LOCALAPPDATA%\CopilotSatelite`, including this
+machine's identity and paired machines.
 
-```powershell
-%LOCALAPPDATA%\Programs\CopilotSatelite\CopilotSatelite.exe --rollback
-```
+The release version is `VersionPrefix` in `Directory.Build.props`. MSI compares its first three
+numeric parts, so increment that value for every published build.
 
-Only the immediately previous version is kept — one step back, not a history.
+## Repairing or removing
 
-This machine's identity and the machines it has paired with live in a separate folder,
-`%LOCALAPPDATA%\CopilotSatelite`, which an update never touches. Pairing survives updates.
+Use **Settings > Apps > Installed apps > Copilot Satelite**. Windows Installer owns repair and
+uninstall, including removal of the application, start-menu shortcut, optional startup value, and
+the files it placed in the Copilot extension directory.
 
-## Removing it
+The machine identity, paired machines, and message history under
+`%LOCALAPPDATA%\CopilotSatelite` are user data and are deliberately retained. Delete that folder
+separately only when you intend to require pairing again.
 
-```powershell
-%LOCALAPPDATA%\Programs\CopilotSatelite\CopilotSatelite.exe --uninstall
-```
+## Unsigned package warning
 
-Quit the application from the notification area first; Windows will not let a running program
-delete itself, and you will be told so rather than left with a half-removed installation.
-
-Removal takes away exactly the files the installation recorded writing, then the startup value.
-Anything else you put in the folder is left alone.
-
-You are asked separately whether to remove this machine's identity and its paired machines. The
-default is to keep them, so a later installation carries on where this one left off. Choosing to
-remove them means every machine must be paired again, and the other machines will refuse this one
-until you forget it there too.
+The MSI is not signed. Windows therefore reports an unknown publisher. Code signing requires a
+trusted signing certificate; it cannot be solved by installer metadata.
 
 ## Sharing a session
 
@@ -115,16 +121,15 @@ Forgetting a machine also stops everything shared with it.
 
 | Folder | Contents | Survives an update | Survives removal |
 | --- | --- | --- | --- |
-| `%LOCALAPPDATA%\Programs\CopilotSatelite` | The application, and the copy of the extension it installs from | Replaced | No |
+| `%LOCALAPPDATA%\Programs\CopilotSatelite` | The application | Replaced | No |
 | `%USERPROFILE%\.copilot\extensions\copilot-satelite` | The session extension Copilot loads | Replaced | No |
-| `%LOCALAPPDATA%\CopilotSatelite` | Identity, paired machines, undelivered messages | Untouched | Only if you ask |
+| `%LOCALAPPDATA%\CopilotSatelite` | Identity, paired machines, undelivered messages | Untouched | Yes |
 
-The first two are separate because Copilot only looks for extensions in its own folder, so a copy
-has to go there; installing puts it there for you, and removing takes it away again. Your state is
-kept apart from both, so replacing the application can never pick through it.
+The first two are separate because Copilot only looks for extensions in its own folder. User data
+is kept apart from both, so Windows Installer never needs to inspect or modify it.
 
-Only the files the installation put in the extensions folder are removed, so anything else you
-keep there is left alone.
+Only this product's MSI components are removed from the extensions folder; other extensions are
+left alone.
 
 ## Requirements
 
@@ -148,7 +153,7 @@ not, something answered that should not have, and you should not continue.
 **Paired, but nothing connects.** Only the machine with the lower identifier dials; the other
 waits. If the waiting machine cannot be reached on port 47611 the pair never meets. Windows
 Firewall prompts for permission the first time the application listens — if that prompt was
-dismissed, allow `CopilotSatelite.exe` for private networks in **Windows Defender Firewall →
+dismissed, allow `CopilotSatelite.exe` for private networks in **Windows Defender Firewall >
 Allow an app**.
 
 **Nothing is listening on 47611.** That is correct until at least one machine is paired. An
@@ -157,7 +162,8 @@ application that has never paired is not reachable at all.
 **An update will not install.** The application is running. Quit it from the notification area
 first.
 
-**An update installed but misbehaves.** Use `--rollback`.
+**An update installed but misbehaves.** Uninstall it from **Installed apps**, then install the
+previous MSI. Identity and pairing data are retained.
 
 **A session will not connect to the bridge.** The extension talks to the application over a named
 pipe belonging to your Windows account, so both must run as the same user. The application must
@@ -166,4 +172,4 @@ be running before the session starts.
 **Copilot does not seem to have the extension at all.** It is installed into
 `%USERPROFILE%\.copilot\extensions\copilot-satelite`, and Copilot only looks there when a session
 starts — a session already running when you installed will not pick it up. Start a new session.
-If the folder is empty, the installation did not complete; install again.
+If the folder is empty, repair the installation from **Installed apps**.

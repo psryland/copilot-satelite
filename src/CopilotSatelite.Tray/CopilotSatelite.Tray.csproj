@@ -11,7 +11,6 @@
     <ApplicationIcon>..\..\icons\app.ico</ApplicationIcon>
     <AssemblyName>CopilotSatelite</AssemblyName>
     <RootNamespace>CopilotSatelite.Tray</RootNamespace>
-    <Version>0.5.0</Version>
   </PropertyGroup>
 
   <ItemGroup>

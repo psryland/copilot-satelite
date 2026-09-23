@@ -9,39 +9,15 @@ internal static class Program
 	{
 		ApplicationConfiguration.Initialize();
 
-		// Installing and removing are modes of the application itself rather than a separate program, so the
-		// download a user has is already everything they need.
-		var mode = args.Length != 0 ? args[0].ToLowerInvariant() : string.Empty;
-		switch (mode)
+		if (args.Length != 0)
 		{
-			case "--install":
-			{
-				Installer.Install();
-				return;
-			}
-			case "--uninstall":
-			{
-				Installer.Uninstall();
-				return;
-			}
-			case "--rollback":
-			{
-				Installer.Rollback();
-				return;
-			}
-			case "":
-			{
-				Run();
-				return;
-			}
-			default:
-			{
-				MessageBox.Show(
-					$"\u201c{args[0]}\u201d is not something Copilot Satelite understands.\n\nUse --install, --uninstall or --rollback, or start it with no options to run it.",
-					"Copilot Satelite", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-				return;
-			}
+			MessageBox.Show(
+				$"\u201c{args[0]}\u201d is not something Copilot Satelite understands.",
+				"Copilot Satelite", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			return;
 		}
+
+		Run();
 	}
 
 	private static void Run()
