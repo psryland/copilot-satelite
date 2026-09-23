@@ -33,6 +33,7 @@ export class SessionRuntime
 		this.m_requests = new Map();
 		this.m_mirrors = new Map();
 		this.m_remote_turns = new Map();
+		this.m_provider_tasks = new Set();
 		this.m_seen = new Set();
 		this.m_turn = null;
 		this.m_last_error = null;
@@ -128,6 +129,7 @@ export class SessionRuntime
 			turn.reject(new Error("The remote session disconnected before completing the turn."));
 
 		this.m_remote_turns.clear();
+		this.m_provider_tasks.clear();
 
 		// A mirrored question cannot remain actionable after its authority is gone. Withdrawal is best effort
 		// because the host may not have assigned the local form an identifier yet; the resolved flag still makes
@@ -186,6 +188,10 @@ export class SessionRuntime
 
 			const turn = { replies: [], resolve, reject, signal, aborted };
 			this.m_remote_turns.set(task_id, turn);
+			this.m_provider_tasks.add(task_id);
+			if (this.m_provider_tasks.size > 256)
+				this.m_provider_tasks.delete(this.m_provider_tasks.values().next().value);
+
 			signal?.addEventListener("abort", aborted, { once: true });
 			void this.m_bridge.Request("submit", {
 				message_id: task_id,
@@ -250,10 +256,11 @@ export class SessionRuntime
 					if (this.m_role !== expected_role || typeof message.payload?.prompt !== "string")
 						throw new Error("Wrong role or invalid prompt payload.");
 
-					// A provider-backed proxy consumes replies as model output instead of starting a local turn.
-					if (message.kind === "reply" && this.m_remote_turns.has(message.task_id))
+					// Provider replies remain model output after cancellation or completion, because injecting
+					// a late delivery as a user message would send it back through the selected remote model.
+					if (message.kind === "reply" && this.m_provider_tasks.has(message.task_id))
 					{
-						this.m_remote_turns.get(message.task_id).replies.push(message.payload.prompt);
+						this.m_remote_turns.get(message.task_id)?.replies.push(message.payload.prompt);
 						report("handled");
 						return;
 					}
@@ -261,8 +268,13 @@ export class SessionRuntime
 					let runtime_id;
 					try
 					{
+						// A remote task is the user's actual prompt. Only the explicit reply fallback needs a
+						// transport label so it cannot be mistaken for something the local user typed.
+						const prompt = message.kind === "task"
+							? message.payload.prompt
+							: `[Satelite reply]\n${message.payload.prompt}`;
 						runtime_id = await this.m_session.send({
-							prompt: `[Satelite ${message.kind}]\n${message.payload.prompt}`,
+							prompt,
 							source: "agent-copilot-satelite", mode: "enqueue",
 						});
 					}
@@ -292,14 +304,14 @@ export class SessionRuntime
 				}
 				case "status":
 				{
-					// The worker's turn boundary completes the pending model request with all final reply text.
+					// Session idle, not an individual model turn, completes the pending provider request.
 					const turn = this.m_remote_turns.get(message.task_id);
-					if (turn && message.payload.state === "turn_ended")
+					if (turn && message.payload.state === "task_completed")
 					{
 						this.m_remote_turns.delete(message.task_id);
 						turn.signal?.removeEventListener("abort", turn.aborted);
-						if (turn.replies.length === 0)
-							turn.reject(new Error("The remote session ended its turn without an assistant reply."));
+						if (message.payload.aborted === true)
+							turn.reject(new Error("The remote session was stopped before completing the task."));
 						else
 							turn.resolve(turn.replies.join("\n\n"));
 					}
@@ -341,6 +353,10 @@ export class SessionRuntime
 			case "turn_ended":
 			{
 				return "finished a turn, which is not the same as finishing the task";
+			}
+			case "task_completed":
+			{
+				return "finished the task";
 			}
 			default:
 			{
@@ -394,13 +410,23 @@ export class SessionRuntime
 			}
 			case "assistant.turn_end":
 			{
-				const task = this.m_turns.get(data.turnId);
-				if (task)
-					await this.Send("status", task, { state: "turn_ended" });
-
 				if (this.m_turn === data.turnId)
 					this.m_turn = null;
 
+				break;
+			}
+			case "session.idle":
+			{
+				// Idle follows every queued model/tool turn and any attached background work, so every admitted
+				// remote task is complete when this event arrives.
+				const tasks = [...new Set(this.m_tasks.values())];
+				for (const task of tasks)
+					await this.Send("status", task, { state: "task_completed", aborted: data.aborted === true });
+
+				this.m_tasks.clear();
+				this.m_turns.clear();
+				this.m_tools.clear();
+				this.m_progress.clear();
 				break;
 			}
 			case "user_input.requested":

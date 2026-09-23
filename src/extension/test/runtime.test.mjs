@@ -82,7 +82,7 @@ test("an arriving task is given to the runtime and reported with the identifier 
 
 	await runtime.Deliver("d".repeat(32), Envelope("task", { prompt: "do the thing" }));
 
-	assert.match(session.sent[0].prompt, /do the thing/);
+	assert.equal(session.sent[0].prompt, "do the thing");
 	assert.deepEqual(bridge.reports, [{ message_id: "d".repeat(32), state: "admitted", runtime_message_id: "runtime-1", detail: null }]);
 });
 
@@ -99,8 +99,19 @@ test("the first task from a tray-created share establishes the worker role and b
 
 	assert.equal(runtime.Role, "worker");
 	assert.equal(runtime.BindingId, "b".repeat(32));
-	assert.match(session.sent[0].prompt, /BORIS-123/);
+	assert.equal(session.sent[0].prompt, "BORIS-123");
 	assert.equal(bridge.reports[0].state, "admitted");
+});
+
+test("an explicit reply fallback remains labelled in the local transcript", async () =>
+{
+	const { session, runtime } = Bound("proxy");
+
+	await runtime.Deliver("d".repeat(32), Envelope("reply", { prompt: "finished" }, {
+		source: Worker, target: Proxy, task_id: "unknown-task",
+	}));
+
+	assert.equal(session.sent[0].prompt, "[Satelite reply]\nfinished");
 });
 
 // A malformed delivery must not commit an undecided session to a role or binding.
@@ -153,7 +164,7 @@ test("a reply is only sent for a turn that belongs to shared work", async () =>
 	assert.equal(replies[0].payload.payload.prompt, "answer");
 });
 
-test("a provider request resolves with the correlated remote turn instead of starting a local turn", async () =>
+test("a provider request resolves when the correlated remote task becomes idle instead of starting a local turn", async () =>
 {
 	const { bridge, session, runtime } = Bound("proxy");
 	const requested = runtime.RequestRemote("profile it");
@@ -170,12 +181,75 @@ test("a provider request resolves with the correlated remote turn instead of sta
 	await runtime.Deliver("s".repeat(32), Envelope("reply", { prompt: "second" }, {
 		message_id: "s".repeat(32), source: Worker, target: Proxy, task_id,
 	}));
+	let completed = false;
+	void requested.then(() => completed = true);
 	await runtime.Deliver("t".repeat(32), Envelope("status", { state: "turn_ended" }, {
 		message_id: "t".repeat(32), source: Worker, target: Proxy, task_id,
+	}));
+	await new Promise(resolve => setTimeout(resolve, 0));
+	assert.equal(completed, false);
+
+	await runtime.Deliver("u".repeat(32), Envelope("status", { state: "task_completed" }, {
+		message_id: "u".repeat(32), source: Worker, target: Proxy, task_id,
 	}));
 
 	assert.equal(await requested, "first\n\nsecond");
 	assert.equal(session.sent.length, 0);
+});
+
+test("a provider task with no assistant text completes successfully with empty content", async () =>
+{
+	const { bridge, runtime } = Bound("proxy");
+	const requested = runtime.RequestRemote("run a silent command");
+	await new Promise(resolve => setTimeout(resolve, 0));
+
+	const task = bridge.submitted.find(x => x.payload.kind === "task");
+	await runtime.Deliver("t".repeat(32), Envelope("status", { state: "task_completed" }, {
+		source: Worker, target: Proxy, task_id: task.payload.message_id,
+	}));
+
+	assert.equal(await requested, "");
+});
+
+test("a late provider reply is consumed instead of injected as a user message", async () =>
+{
+	const { bridge, session, runtime } = Bound("proxy");
+	const requested = runtime.RequestRemote("run it");
+	await new Promise(resolve => setTimeout(resolve, 0));
+
+	const task = bridge.submitted.find(x => x.payload.kind === "task");
+	const task_id = task.payload.message_id;
+	await runtime.Deliver("t".repeat(32), Envelope("status", { state: "task_completed" }, {
+		source: Worker, target: Proxy, task_id,
+	}));
+	assert.equal(await requested, "");
+
+	await runtime.Deliver("r".repeat(32), Envelope("reply", { prompt: "late result" }, {
+		source: Worker, target: Proxy, task_id,
+	}));
+
+	assert.equal(session.sent.length, 0);
+	assert.equal(bridge.reports.at(-1).state, "handled");
+});
+
+test("session idle completes every admitted remote task after the agentic loop finishes", async () =>
+{
+	// The SDK assigns a distinct user message identifier to every admitted task.
+	let runtime_id = 0;
+	const { bridge, runtime } = Bound("worker", { send: async () => `runtime-${++runtime_id}` });
+	await runtime.Deliver("a".repeat(32), Envelope("task", { prompt: "first" }, {
+		message_id: "a".repeat(32), task_id: "a".repeat(32),
+	}));
+	await runtime.Deliver("b".repeat(32), Envelope("task", { prompt: "second" }, {
+		message_id: "b".repeat(32), task_id: "b".repeat(32),
+	}));
+
+	await runtime.OnEvent({ id: "e1", type: "assistant.turn_end", data: { turnId: "t1" } });
+	assert.equal(bridge.submitted.filter(x => x.payload.payload.state === "task_completed").length, 0);
+
+	await runtime.OnEvent({ id: "e2", type: "session.idle", data: { aborted: false } });
+	const completed = bridge.submitted.filter(x => x.payload.payload.state === "task_completed");
+	assert.equal(completed.length, 2);
 });
 
 // The point of exporting progress at all is that the remote human can see the session is alive. The point of

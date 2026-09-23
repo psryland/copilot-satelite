@@ -171,8 +171,10 @@ The proxy extension exposes a loopback OpenAI-compatible model provider to its o
 session. Binding selects that model after remembering the exact previous model configuration.
 Copilot then sends an ordinary inference request to the provider, which extracts the latest text
 prompt and submits it as a correlated task to the worker. Worker assistant messages are collected
-until the matching turn ends and are returned as the provider's assistant completion. Correlated
-replies are consumed by the provider path instead of being injected as new local user messages.
+until the worker session becomes idle and are returned as the provider's assistant completion.
+An assistant turn boundary only ends one model call and may be followed by tools and further
+turns, so it cannot complete an agent task. Correlated replies, including late or replayed ones,
+are consumed by the provider path instead of being injected as new local user messages.
 
 The task message identifier is chosen by the proxy before submission, then validated for
 uniqueness by the bridge. Installing correlation before dispatch prevents a fast worker reply
@@ -186,6 +188,11 @@ conversation history and therefore a different hash.
 The provider is registered by the installed extension and listens only on an ephemeral
 `127.0.0.1` port. No persistent provider configuration or externally reachable model endpoint is
 created. The remembered model is restored if binding fails or ends.
+
+The worker receives the exact user prompt without a Satelite transport prefix, so its model and
+transcript see the same request the proxy user submitted. The `[Satelite reply]` label is reserved
+for the explicit non-provider fallback path and should not appear during a healthy remote-model
+request.
 
 ## Reconnecting
 
