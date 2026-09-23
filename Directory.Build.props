@@ -1,0 +1,13 @@
+<Project>
+
+  <PropertyGroup>
+    <!-- One release version drives every binary, the setup UI, and the installation manifest. -->
+    <VersionPrefix>0.6.0</VersionPrefix>
+    <Version>$(VersionPrefix)</Version>
+    <AssemblyVersion>$(VersionPrefix).0</AssemblyVersion>
+    <FileVersion>$(VersionPrefix).0</FileVersion>
+    <InformationalVersion>$(VersionPrefix)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
+</Project>

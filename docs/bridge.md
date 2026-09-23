@@ -273,26 +273,17 @@ allow a failed save to leave a machine connected now that will be a stranger aft
 
 ## Installing
 
-The application installs itself; there is no separate installer. Everything it writes is in the
-user's own profile, so nothing is elevated and nothing is shared with other accounts.
-
-An installation records the files it wrote. Removal takes away exactly those and nothing else,
-because the alternative — deleting the folder — takes away whatever else the user put there.
+The standard WiX MSI installs for the current user. Application files go under the user's local
+Programs folder, so nothing is elevated or shared with other accounts. Windows Installer owns the
+application files, start-menu shortcut, optional startup value, upgrades, repairs, and removal.
 
 The installation folder and the data folder are deliberately separate. Replacing the application
 must never pick through identity, paired machines, or undelivered messages, and the easiest way
 to guarantee that is for the update to have no reason to look at them.
 
-An update keeps the version it replaced, so an update that will not run can be undone. One step
-back is kept, not a history; the purpose is to recover from a bad update, not to browse versions.
-
-Removal asks separately about the user's state, and defaults to keeping it. The paired machines
-are the user's, not the installation's, and re-pairing needs the other machine and a person at
-it.
-
-Removing an installation that is already gone is not an error. That is exactly what a user does
-when a previous attempt failed part way, and it still has to reach the startup entry and the
-data folder.
+Removal deliberately leaves the data folder alone. The paired machines are the user's, not the
+installation's, and re-pairing needs the other machine and a person at it. A deliberate identity
+reset is therefore separate from uninstalling the application.
 
 ## Installing the extension where Copilot looks
 
@@ -300,14 +291,8 @@ Copilot discovers extensions by scanning its own configuration folder, so a copy
 is placed there. The installation folder is not one of the places it scans, so an installation
 that only wrote there would install an extension that never loads.
 
-The copy is recorded in the installation record rather than inferred, and removal deletes exactly
-the files that record names. The extensions folder belongs to Copilot, not to this application,
-and something else kept there must survive this being removed.
-
-An update clears the copy before writing the new one. Copilot loads whatever is in the folder, so
-a file the new version no longer has would otherwise keep being loaded alongside the files that
-replaced it. Going back to a previous version restores its extension as well, because an
-application talking to the extension of the version that was undone is not the version restored.
+Each extension file has its own MSI component. Upgrade, repair, and removal therefore affect only
+files owned by this product; the surrounding Copilot extensions folder remains untouched.
 
 Removal takes the extension away. Leaving it would leave Copilot loading an extension whose bridge
 no longer exists, failing on every session that starts.

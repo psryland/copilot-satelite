@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+
+	<!-- ProjDir, TargetDir, and ProductVersion are supplied by tools/Publish.csx. -->
+	<?define ProductName = "Copilot Satelite" ?>
+	<?define Manufacturer = "Rylogic" ?>
+	<?define ProductDescription = "Securely relay work between existing Copilot sessions on paired PCs" ?>
+
+	<!-- This identity must remain stable so Windows Installer can upgrade earlier releases. -->
+	<?define UpgradeCode = "A87134EF-5C8A-4C62-9418-E782C7E90378" ?>
+
+	<Product
+		Id="*"
+		Name="$(var.ProductName)"
+		Version="$(var.ProductVersion)"
+		Manufacturer="$(var.Manufacturer)"
+		UpgradeCode="$(var.UpgradeCode)"
+		Language="1033">
+
+		<Package
+			InstallerVersion="500"
+			Compressed="yes"
+			InstallScope="perUser"
+			InstallPrivileges="limited"
+			Platform="x64" />
+		<MediaTemplate EmbedCab="yes" />
+		<MajorUpgrade DowngradeErrorMessage="A newer version of $(var.ProductName) is already installed." />
+
+		<Icon Id="icon.ico" SourceFile="$(var.ProjDir)\icons\app.ico" />
+		<Property Id="ARPPRODUCTICON" Value="icon.ico" />
+		<Property Id="ARPNOMODIFY" Value="1" />
+		<Property Id="DISABLEADVTSHORTCUTS" Value="1" />
+
+		<Directory Id="TARGETDIR" Name="SourceDir">
+			<Directory Id="LocalAppDataFolder">
+				<Directory Id="LocalProgramsFolder" Name="Programs">
+					<Directory Id="INSTALLFOLDER" Name="CopilotSatelite" />
+				</Directory>
+			</Directory>
+
+			<Directory Id="UserProfileFolder">
+				<Directory Id="CopilotFolder" Name=".copilot">
+					<Directory Id="CopilotExtensionsFolder" Name="extensions">
+						<Directory Id="EXTENSIONFOLDER" Name="copilot-satelite" />
+					</Directory>
+				</Directory>
+			</Directory>
+
+			<Directory Id="ProgramMenuFolder">
+				<Directory Id="ProgramMenuVendorFolder" Name="$(var.Manufacturer)">
+					<Directory Id="ProgramMenuProductFolder" Name="$(var.ProductName)" />
+				</Directory>
+			</Directory>
+		</Directory>
+
+		<Feature Id="ProductFeature" Title="$(var.ProductName)" Level="1" Display="expand">
+			<Feature Id="ApplicationFeature" Title="Application and Copilot extension" Level="1" Absent="disallow">
+				<ComponentGroupRef Id="ApplicationComponents" />
+				<ComponentGroupRef Id="ExtensionComponents" />
+			</Feature>
+			<Feature Id="StartupFeature" Title="Start Copilot Satelite when I sign in" Level="2">
+				<ComponentRef Id="StartupComponent" />
+			</Feature>
+		</Feature>
+
+		<ComponentGroup Id="ApplicationComponents">
+			<Component Id="ApplicationComponent" Directory="INSTALLFOLDER" Guid="52E5E600-81BB-4C3B-B517-A14BF6F67D30">
+				<File Id="File_Application" Source="$(var.TargetDir)\CopilotSatelite.exe" Vital="yes" KeyPath="yes">
+					<Shortcut
+						Id="StartMenuShortcut"
+						Directory="ProgramMenuProductFolder"
+						Name="$(var.ProductName)"
+						Description="$(var.ProductDescription)"
+						Icon="icon.ico"
+						WorkingDirectory="INSTALLFOLDER"
+						Advertise="yes" />
+				</File>
+				<CreateFolder Directory="INSTALLFOLDER" />
+				<CreateFolder Directory="ProgramMenuVendorFolder" />
+				<CreateFolder Directory="ProgramMenuProductFolder" />
+				<RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+				<RemoveFolder Id="RemoveProgramMenuProductFolder" Directory="ProgramMenuProductFolder" On="uninstall" />
+				<RemoveFolder Id="RemoveProgramMenuVendorFolder" Directory="ProgramMenuVendorFolder" On="uninstall" />
+			</Component>
+		</ComponentGroup>
+
+		<ComponentGroup Id="ExtensionComponents">
+			<Component Id="ExtensionBridgeClientComponent" Directory="EXTENSIONFOLDER" Guid="07BBE0C6-654A-4006-8671-CA2457DE59EF">
+				<File Id="ExtensionBridgeClient" Source="$(var.TargetDir)\extension\bridge-client.mjs" KeyPath="yes" />
+				<CreateFolder Directory="EXTENSIONFOLDER" />
+				<RemoveFolder Id="RemoveExtensionFolder" Directory="EXTENSIONFOLDER" On="uninstall" />
+			</Component>
+			<Component Id="ExtensionDecisionsComponent" Directory="EXTENSIONFOLDER" Guid="547EF6C5-D882-4624-9ECD-4BA46FF3FF88">
+				<File Id="ExtensionDecisions" Source="$(var.TargetDir)\extension\decisions.mjs" KeyPath="yes" />
+			</Component>
+			<Component Id="ExtensionEntryPointComponent" Directory="EXTENSIONFOLDER" Guid="E0DAD781-7AAB-4C58-81D2-3D5FC0130FC3">
+				<File Id="ExtensionEntryPoint" Source="$(var.TargetDir)\extension\extension.mjs" KeyPath="yes" />
+			</Component>
+			<Component Id="ExtensionIdentityComponent" Directory="EXTENSIONFOLDER" Guid="1B83246B-59AE-43D5-971D-21167FD2D9E9">
+				<File Id="ExtensionIdentity" Source="$(var.TargetDir)\extension\identity.mjs" KeyPath="yes" />
+			</Component>
+			<Component Id="ExtensionLinkComponent" Directory="EXTENSIONFOLDER" Guid="07CC6406-EA5C-48DE-8EDA-5C0B4BEB36C9">
+				<File Id="ExtensionLink" Source="$(var.TargetDir)\extension\link.mjs" KeyPath="yes" />
+			</Component>
+			<Component Id="ExtensionPackageComponent" Directory="EXTENSIONFOLDER" Guid="091BA062-AEF6-441A-B9E2-71DA16FFA48A">
+				<File Id="ExtensionPackage" Source="$(var.TargetDir)\extension\package.json" KeyPath="yes" />
+			</Component>
+			<Component Id="ExtensionPeerStatusComponent" Directory="EXTENSIONFOLDER" Guid="8F4535FB-9206-4219-97C0-03A7BAD3E4BD">
+				<File Id="ExtensionPeerStatus" Source="$(var.TargetDir)\extension\peer-status.mjs" KeyPath="yes" />
+			</Component>
+			<Component Id="ExtensionRuntimeComponent" Directory="EXTENSIONFOLDER" Guid="F5BA78CE-986C-46C6-A6FF-DF52A418D6C6">
+				<File Id="ExtensionRuntime" Source="$(var.TargetDir)\extension\runtime.mjs" KeyPath="yes" />
+			</Component>
+			<Component Id="ExtensionToolsComponent" Directory="EXTENSIONFOLDER" Guid="1D8F8EFD-F376-45DD-AEAF-1A7947F680B5">
+				<File Id="ExtensionTools" Source="$(var.TargetDir)\extension\tools.mjs" KeyPath="yes" />
+			</Component>
+		</ComponentGroup>
+
+		<Component Id="StartupComponent" Directory="INSTALLFOLDER" Guid="8E9E8412-AC15-4786-93DF-17F93304A24F">
+			<RegistryValue
+				Root="HKCU"
+				Key="Software\Microsoft\Windows\CurrentVersion\Run"
+				Name="CopilotSatelite"
+				Type="string"
+				Value="&quot;[#File_Application]&quot;"
+				KeyPath="yes" />
+		</Component>
+
+		<Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch $(var.ProductName)" />
+		<Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+		<Property Id="WixShellExecTarget" Value="[#File_Application]" />
+		<CustomAction Id="LaunchApplication" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" />
+
+		<UI>
+			<UIRef Id="WixUI_FeatureTree" />
+
+			<!-- The application has no separate licence document, so proceed directly to installation choices. -->
+			<Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="CustomizeDlg" Order="2">1</Publish>
+			<Publish Dialog="CustomizeDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2">1</Publish>
+			<Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication">
+				WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed
+			</Publish>
+		</UI>
+	</Product>
+</Wix>
