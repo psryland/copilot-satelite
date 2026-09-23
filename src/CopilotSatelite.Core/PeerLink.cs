@@ -355,6 +355,9 @@ public sealed class PeerSession(Store store, GrantBook grants)
 							?? throw new ProtocolException("An offers frame carried no request.");
 						var offers = m_grants.Shares
 							.Where(x => x.PeerDeviceId == link.Peer.DeviceId)
+							.Where(x => !m_grants.Bindings.Any(binding =>
+								binding.State == EBindingState.Active &&
+								binding.Binding.ShareId == x.ShareId))
 							.OrderBy(x => x.Label, StringComparer.OrdinalIgnoreCase)
 							.ThenBy(x => x.ShareId, StringComparer.Ordinal)
 							.Select(x => new PeerOffer(x.ShareId, x.Label))

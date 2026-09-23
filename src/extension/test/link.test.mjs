@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { BridgeLink, RetryDelays } from "../link.mjs";
 
 const Session = { session_id: "a".repeat(32), instance_id: "b".repeat(32) };
-const Config = { pipe_name: "satelite-test", session: Session };
+const Config = { pipe_name: "satelite-test", session: Session, host_session_id: "host-session" };
 
 // A connection that can be closed on demand. Renewal is what the bridge would have offered in its greeting.
 function FakeClient(renewal = "renewal-1")
@@ -63,7 +63,10 @@ test("the first connection enrols rather than presenting a token", async () =>
 
 	await link.Start();
 
-	assert.deepEqual(dialler.attempts, [{ pipe_name: "satelite-test", hello: { session: Session } }]);
+	assert.deepEqual(dialler.attempts, [{
+		pipe_name: "satelite-test",
+		hello: { session: Session, host_session_id: "host-session" },
+	}]);
 });
 
 // The bridge hands over a replacement token on every connection, and that is cheaper for it to check than an

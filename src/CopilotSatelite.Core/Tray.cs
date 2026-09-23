@@ -20,6 +20,7 @@ public enum ETrayItemKind
 	AddMachine,
 	SharedSession,
 	ShareSession,
+	ConnectSession,
 	Quit,
 	Separator,
 }
@@ -37,10 +38,13 @@ public sealed record TrayState
 	public required IReadOnlyDictionary<string, EPeerPresence> Presence { get; init; }
 
 	// The sessions connected to this machine's bridge right now, which are the ones that can be offered.
-	public IReadOnlyList<SessionRef> Sessions { get; init; } = [];
+	public IReadOnlyList<ConnectedSession> Sessions { get; init; } = [];
 
 	// The sessions already offered to a machine.
 	public IReadOnlyList<Share> Shares { get; init; } = [];
+
+	// Offers currently available from the connected paired machine.
+	public IReadOnlyList<PeerOffer> Offers { get; init; } = [];
 
 	// True only while the add-a-machine window is open, which is also the only time this machine announces itself.
 	public bool Adding { get; init; }
@@ -54,7 +58,10 @@ public static class TrayMenu
 	public const string AddingText = "Adding a machine…";
 	public const string NoneText = "No machines added yet";
 	public const string ShareText = "Share a session…";
+	public const string ConnectText = "Connect to a shared session…";
+	public const string NoOffersText = "No shared sessions available";
 	public const string NoSessionsText = "No sessions connected";
+	public const string AllSessionsSharedText = "All connected sessions are already shared";
 	public const string NoMachineToShareWithText = "Add a machine before sharing a session";
 	public const string QuitText = "Quit";
 
@@ -101,6 +108,11 @@ public static class TrayMenu
 
 		items.Add(new TrayItem(ETrayItemKind.Separator, string.Empty, Enabled: false));
 
+		// Connecting is visible even when no offer exists, so users looking for an incoming share learn where
+		// it will appear instead of needing to know about the extension's bind command.
+		items.Add(new TrayItem(ETrayItemKind.ConnectSession, state.Offers.Count != 0 ? ConnectText : NoOffersText, state.Offers.Count != 0));
+		items.Add(new TrayItem(ETrayItemKind.Separator, string.Empty, Enabled: false));
+
 		// Offering to add a second machine while one is already being added would start a competing
 		// announcement, so the row reports the flow instead of restarting it.
 		items.Add(new TrayItem(ETrayItemKind.AddMachine, state.Adding ? AddingText : AddText, !state.Adding));
@@ -117,6 +129,9 @@ public static class TrayMenu
 
 		if (state.Sessions.Count == 0)
 			return (false, NoSessionsText);
+
+		if (state.Sessions.All(session => state.Shares.Any(share => share.Worker == session.Session)))
+			return (false, AllSessionsSharedText);
 
 		return (true, ShareText);
 	}

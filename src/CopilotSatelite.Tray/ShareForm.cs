@@ -17,7 +17,7 @@ internal sealed class ShareForm : Form
 	// it out, so what is granted stays with the part of the application that owns the grants.
 	public (SessionRef worker, string device_id, string label)? Offer { get; private set; }
 
-	public ShareForm(IReadOnlyList<SessionRef> sessions, IReadOnlyList<PairedPeer> machines)
+	public ShareForm(IReadOnlyList<ConnectedSession> sessions, IReadOnlyList<PairedPeer> machines)
 	{
 		DialogVisuals.Configure(this, "Share a session", new Size(520, 430));
 
@@ -28,7 +28,9 @@ internal sealed class ShareForm : Form
 		DialogVisuals.StyleField(m_machines);
 		DialogVisuals.StyleField(m_label);
 
-		foreach (var session in sessions)
+		foreach (var session in sessions
+			.OrderBy(session => session.DisplayName, StringComparer.OrdinalIgnoreCase)
+			.ThenBy(session => session.Session.SessionId, StringComparer.Ordinal))
 			m_sessions.Items.Add(new SessionChoice(session));
 
 		foreach (var machine in machines)
@@ -98,20 +100,6 @@ internal sealed class ShareForm : Form
 		Offer = (session.Session, machine.Peer.DeviceId, label);
 		DialogResult = DialogResult.OK;
 		Close();
-	}
-
-	// The list shows a shortened id because the whole thing is too long to read and only has to be enough to
-	// tell two connected sessions apart.
-	private sealed class SessionChoice(SessionRef session)
-	{
-		public SessionRef Session { get; } = session;
-
-		public override string ToString()
-		{
-			var id = Session.SessionId;
-			var display_id = id.Length <= 12 ? id : id[..12];
-			return $"Session {display_id}";
-		}
 	}
 
 	private sealed class MachineChoice(PairedPeer peer)

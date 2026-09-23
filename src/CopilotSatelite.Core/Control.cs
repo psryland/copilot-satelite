@@ -19,6 +19,7 @@ public enum EControlKind
 	// Bridge to session.
 	Welcome,
 	Delivery,
+	Connect,
 	Result,
 	Failure,
 }
@@ -39,6 +40,9 @@ public sealed record UnshareRequest(string ShareId);
 public sealed record OffersResult(IReadOnlyList<PeerOffer> Offers);
 public sealed record BindRequest(string ShareId, SessionRef Proxy);
 public sealed record BindResult(Binding Binding);
+
+// Asks a connected local session to bind itself to an offer selected by the user in the tray.
+public sealed record ConnectNotice(string ShareId, string Label, string PeerName);
 
 // A session submits the envelope it wants sent. The bridge assigns the sequence, because a session that chose
 // its own could overwrite a neighbour's place in the stream.

@@ -126,7 +126,7 @@ public sealed class LocalEndpoint(string pipe_name, BootstrapRegistry registry)
 			return m_registry.Redeem(hello.Token.Trim());
 
 		if (hello.Session is not null)
-			return m_registry.Enrol(hello.Session);
+			return m_registry.Enrol(hello.Session, hello.HostSessionId);
 
 		throw new BootstrapException(EBootstrapFailure.UnknownToken, "This connection presented neither a bootstrap token nor a session to enrol.");
 	}

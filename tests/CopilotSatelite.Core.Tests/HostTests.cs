@@ -175,6 +175,30 @@ public sealed class HostTests : IAsyncLifetime
 	}
 
 	[Fact]
+	public async Task The_tray_can_ask_a_connected_session_to_bind_an_offer()
+	{
+		var proxy = Make.Session();
+		var offer = new PeerOffer(Ids.New(), "Physics sandbox");
+
+		using var client = await JoinAsync(proxy);
+		while (!m_host.Sessions.Any(session => session.Session == proxy))
+			await Task.Delay(10, m_cancel.Token);
+
+		var connecting = m_host.ConnectAsync(proxy, offer, "DEV-PC", m_cancel.Token);
+		var request = await client.ReadAsync(m_cancel.Token);
+
+		Assert.Equal(EControlKind.Connect, request.Kind);
+		Assert.Equal(new ConnectNotice(offer.ShareId, offer.Label, "DEV-PC"), Control.Read<ConnectNotice>(request));
+
+		await client.SendAsync(
+			EControlKind.Result,
+			request.CorrelationId,
+			new AcknowledgedResult(offer.ShareId),
+			m_cancel.Token);
+		await connecting;
+	}
+
+	[Fact]
 	public async Task A_bind_request_uses_the_calling_session_as_the_proxy()
 	{
 		var proxy = Make.Session();

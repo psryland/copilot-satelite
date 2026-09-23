@@ -63,6 +63,9 @@ public sealed class GrantBook
 
 		lock (m_lock)
 		{
+			if (m_shares.Values.Any(share => share.Worker == worker))
+				throw new ProtocolException("This session is already shared. Stop sharing it before offering it again.");
+
 			var share = new Share(Ids.New(), worker, peer_device_id, label);
 			m_store?.SaveShare(share);
 			m_shares[share.ShareId] = share;
