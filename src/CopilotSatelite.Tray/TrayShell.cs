@@ -134,11 +134,9 @@ internal sealed class TrayShell : IDisposable
 	// disconnects between the menu opening and the window closing is refused rather than half granted.
 	private void ShareSession()
 	{
-		var sessions =
-		[
-			.. ConnectedSessions().Where(session =>
-				!m_bridge.Shares.Any(share => share.Worker == session.Session)),
-		];
+		var sessions = ConnectedSessions()
+			.Where(session => !m_bridge.Shares.Any(share => share.Worker == session.Session))
+			.ToArray();
 		var machines = m_peers.ToArray();
 		if (sessions.Length == 0 || machines.Length == 0)
 			return;
