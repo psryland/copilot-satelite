@@ -38,7 +38,9 @@
 				</Directory>
 			</Directory>
 
-			<Directory Id="UserProfileFolder">
+			<!-- Windows Installer has no standard directory for the profile root. Set this public directory
+			     from USERPROFILE before costing so .copilot is created for the installing user. -->
+			<Directory Id="USERPROFILEFOLDER" Name=".">
 				<Directory Id="CopilotFolder" Name=".copilot">
 					<Directory Id="CopilotExtensionsFolder" Name="extensions">
 						<Directory Id="EXTENSIONFOLDER" Name="copilot-satelite" />
@@ -129,6 +131,11 @@
 		<Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch $(var.ProductName)" />
 		<Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
 		<Property Id="WixShellExecTarget" Value="[#File_Application]" />
+		<CustomAction
+			Id="SetUserProfileFolder"
+			Property="USERPROFILEFOLDER"
+			Value="[%USERPROFILE]"
+			Execute="firstSequence" />
 		<CustomAction Id="LaunchApplication" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" />
 
 		<UI>
@@ -141,5 +148,12 @@
 				WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed
 			</Publish>
 		</UI>
+
+		<InstallUISequence>
+			<Custom Action="SetUserProfileFolder" Before="CostFinalize">1</Custom>
+		</InstallUISequence>
+		<InstallExecuteSequence>
+			<Custom Action="SetUserProfileFolder" Before="CostFinalize">1</Custom>
+		</InstallExecuteSequence>
 	</Product>
 </Wix>
