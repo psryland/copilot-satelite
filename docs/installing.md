@@ -50,10 +50,15 @@ updating Satelite.
 ### Migrating from the pre-MSI build
 
 Version 0.5 used a custom installer and is not registered with Windows Installer. Remove it once
-before installing the 0.6 MSI:
+before installing the 0.6 MSI. Its uninstaller must run from a temporary copy because Windows
+cannot delete the installed executable while that same executable is running:
 
 ```powershell
-& "$env:LOCALAPPDATA\Programs\CopilotSatelite\CopilotSatelite.exe" --uninstall
+$installed = "$env:LOCALAPPDATA\Programs\CopilotSatelite\CopilotSatelite.exe"
+$uninstaller = "$env:TEMP\CopilotSatelite-uninstall.exe"
+Copy-Item $installed $uninstaller
+& $uninstaller --uninstall
+Remove-Item $uninstaller
 ```
 
 Choose to keep the machine identity and paired machines. The MSI does not remove or migrate the
