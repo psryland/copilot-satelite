@@ -100,7 +100,7 @@ application did is available to share.
 
 Once both machines are paired, right-click the tray icon and choose **Share a session…**. Pick a
 connected session and the machine. The other machine sees the current Copilot session title with
-the source machine appended, for example `Shared Session [LAPTOP-HFUFI32S]`; later title changes
+the source machine appended, for example `Shared Session [LAPTOP-EXAMPLE]`; later title changes
 are reflected automatically.
 
 The session itself can do the same thing with `satelite_share`. It asks you to confirm the paired
