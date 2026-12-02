@@ -346,18 +346,22 @@ public sealed class HostTests : IAsyncLifetime
 	}
 
 	[Fact]
-	public async Task A_failed_send_is_recorded_as_a_transport_failure_not_as_an_unknown_outcome()
+	public async Task A_send_without_a_peer_acknowledgement_is_reported_and_left_ambiguous()
 	{
 		var proxy = Make.Session();
 		var worker = Make.Session();
 		var binding = ShareAndBind(worker, proxy);
 		m_peer.Fault = new IOException("the link dropped");
+		var message_id = Ids.New();
 
 		using var client = await JoinAsync(proxy);
-		var frame = await client.RequestAsync(EControlKind.Submit, TaskFor(binding, worker), m_cancel.Token);
+		var frame = await client.RequestAsync(EControlKind.Submit, TaskFor(binding, worker) with { MessageId = message_id }, m_cancel.Token);
 
-		var row = m_store.Find(Control.Read<SubmitResult>(frame).MessageId);
-		Assert.Equal(ETransportState.TransportFailed, row!.Transport);
+		Assert.Equal(EControlKind.Failure, frame.Kind);
+		Assert.Contains("did not acknowledge", Control.Read<FailureResult>(frame).Reason);
+		var row = m_store.Find(message_id);
+		Assert.Equal(ETransportState.InFlight, row!.Transport);
+		Assert.Equal(EDeliveryState.AdmissionUnknown, row.Delivery);
 	}
 
 	[Fact]

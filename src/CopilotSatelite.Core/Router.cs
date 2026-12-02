@@ -3,11 +3,12 @@ namespace CopilotSatelite.Core;
 // The peer side of the bridge: it holds whichever link is currently authenticated, replays what the peer is
 // missing when one is established, and reports honestly that there is no peer when there is not. The host sends
 // through this, so work submitted while the peer is away is held rather than lost.
-public sealed class PeerRouter(Store store, GrantBook grants, string device_id) : IPeerChannel, IDisposable
+public sealed class PeerRouter(Store store, GrantBook grants, string device_id, TimeSpan? acknowledgement_timeout = null) : IPeerChannel, IDisposable
 {
 	private readonly PeerSession m_session = new(store, grants);
 	private readonly GrantBook m_grants = grants;
 	private readonly string m_device_id = device_id;
+	private readonly TimeSpan m_acknowledgement_timeout = acknowledgement_timeout ?? PeerSession.EnvelopeAcknowledgementTimeout;
 	private readonly Lock m_adoption = new();
 	private PeerLink? m_link;
 	private bool m_we_dialled;
@@ -79,10 +80,30 @@ public sealed class PeerRouter(Store store, GrantBook grants, string device_id) 
 
 		try
 		{
-			// Replaying before pumping is what turns a reconnect into delivery of the backlog: the peer's
-			// watermarks say what it holds, and everything past them is sent again.
-			await m_session.ReplayAsync(link, live, cancel).ConfigureAwait(false);
-			await m_session.PumpAsync(link, accept, cancel).ConfigureAwait(false);
+			// The read pump must run while replay waits for acknowledgements. Starting it first also receives
+			// live traffic while the backlog is being sent.
+			var pumping = m_session.PumpAsync(link, accept, cancel);
+			try
+			{
+				await m_session.ReplayAsync(link, live, m_acknowledgement_timeout, cancel).ConfigureAwait(false);
+				await pumping.ConfigureAwait(false);
+			}
+			catch
+			{
+				// Replay and receive share the same link lifetime. Closing the link releases whichever side is
+				// still waiting, and awaiting the pump observes its shutdown instead of abandoning a faulted task.
+				link.Dispose();
+				try
+				{
+					// Observe the receive side after disposal releases its pending read.
+					await pumping.ConfigureAwait(false);
+				}
+				catch
+				{
+					// The original failure remains the useful cause of the link retirement.
+				}
+				throw;
+			}
 		}
 		catch (Exception) when (Displaced(link))
 		{
@@ -108,7 +129,36 @@ public sealed class PeerRouter(Store store, GrantBook grants, string device_id) 
 	public async Task SendAsync(Envelope message, CancellationToken cancel)
 	{
 		var link = m_link ?? throw new InvalidOperationException("There is no peer link to send on.");
-		await link.SendAsync(message, cancel).ConfigureAwait(false);
+		using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+		timeout.CancelAfter(m_acknowledgement_timeout);
+		try
+		{
+			await link.SendAsync(message, timeout.Token).ConfigureAwait(false);
+		}
+		catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
+		{
+			// A peer that cannot acknowledge a small control result within the bound is not a usable live link.
+			// Retiring it lets the reach loop establish a replacement instead of buffering into a half-open socket.
+			Drop(link);
+			throw new TimeoutException($"The paired machine did not acknowledge the message within {m_acknowledgement_timeout.TotalSeconds:0.###} seconds.");
+		}
+		catch (IOException)
+		{
+			Drop(link);
+			throw;
+		}
+	}
+
+	private void Drop(PeerLink link)
+	{
+		lock (m_adoption)
+		{
+			if (!ReferenceEquals(m_link, link))
+				return;
+
+			m_link = null;
+		}
+		link.Dispose();
 	}
 
 	// Offers are intentionally live rather than cached. A withdrawn share must disappear before another local

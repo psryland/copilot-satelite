@@ -8,7 +8,7 @@ const Proxy = { session_id: "p".repeat(32), instance_id: "j".repeat(32) };
 
 // Stands in for the local bridge. It records what was submitted and what outcome each delivery was given,
 // which is what these tests assert on: the runtime's whole job is deciding those two things.
-function FakeBridge({ fail_submit = false } = {})
+function FakeBridge({ fail_submit = false, peer_connected = true, binding_state = "active" } = {})
 {
 	return {
 		submitted: [],
@@ -16,6 +16,14 @@ function FakeBridge({ fail_submit = false } = {})
 		fail_submit,
 		Request(kind, payload)
 		{
+			if (kind === "status")
+			{
+				return Promise.resolve({
+					peer_connected,
+					bindings: [{ binding_id: "b".repeat(32), state: binding_state }],
+				});
+			}
+
 			if (kind === "submit" && this.fail_submit)
 				return Promise.reject(new Error("bridge unreachable"));
 
@@ -51,7 +59,7 @@ function Bound(role, options)
 {
 	const bridge = FakeBridge(options);
 	const session = FakeSession(options);
-	const runtime = new SessionRuntime(session, bridge, role);
+	const runtime = new SessionRuntime(session, bridge, role, options?.admission_timeout);
 	runtime.Attach("b".repeat(32), role === "worker" ? Proxy : Worker);
 	return { bridge, session, runtime };
 }
@@ -110,7 +118,7 @@ test("the first task from a tray-created share establishes the worker role and b
 
 test("a remote image is delivered as an SDK blob attachment", async () =>
 {
-	const { session, runtime } = Bound("worker");
+	const { bridge, session, runtime } = Bound("worker");
 	await runtime.Deliver("d".repeat(32), Envelope("task", {
 		prompt: "inspect this",
 		attachments: [{
@@ -131,6 +139,7 @@ test("a remote image is delivered as an SDK blob attachment", async () =>
 		source: "agent-copilot-satelite",
 		mode: "enqueue",
 	});
+	assert.equal(bridge.submitted.some(x => x.payload.payload.state === "task_admitted"), true);
 });
 
 test("an explicit reply fallback remains labelled in the local transcript", async () =>
@@ -225,6 +234,54 @@ test("a provider request resolves when the correlated remote task becomes idle i
 
 	assert.equal(await requested, "first\n\nsecond");
 	assert.equal(session.sent.length, 0);
+});
+
+test("a provider request is refused before submission when the paired machine is disconnected", async () =>
+{
+	const { bridge, runtime } = Bound("proxy", { peer_connected: false });
+
+	await assert.rejects(runtime.RequestRemote(RemoteRequest("run it")), /paired machine is not connected/);
+	assert.equal(bridge.submitted.some(x => x.kind === "submit"), false);
+});
+
+test("a provider request is refused before submission when its binding is no longer active", async () =>
+{
+	const { bridge, runtime } = Bound("proxy", { binding_state: "revoked" });
+
+	await assert.rejects(runtime.RequestRemote(RemoteRequest("run it")), /binding is no longer active/);
+	assert.equal(bridge.submitted.some(x => x.kind === "submit"), false);
+});
+
+test("a provider request reports a peer acknowledgement failure instead of waiting forever", async () =>
+{
+	const { runtime } = Bound("proxy", { fail_submit: true });
+
+	await assert.rejects(runtime.RequestRemote(RemoteRequest("run it")), /bridge unreachable/);
+});
+
+test("a provider request fails if the remote Copilot session does not admit it within the bound", async () =>
+{
+	const { runtime } = Bound("proxy", { admission_timeout: 10 });
+
+	await assert.rejects(runtime.RequestRemote(RemoteRequest("run it")), /did not admit the task/);
+});
+
+test("remote admission clears the bound without completing a long-running task", async () =>
+{
+	const { bridge, runtime } = Bound("proxy", { admission_timeout: 10 });
+	const requested = runtime.RequestRemote(RemoteRequest("run it"));
+	await new Promise(resolve => setTimeout(resolve, 0));
+	const task = bridge.submitted.find(x => x.payload.kind === "task");
+	const task_id = task.payload.message_id;
+	await runtime.Deliver("a".repeat(32), Envelope("status", { state: "task_admitted" }, {
+		message_id: "a".repeat(32), source: Worker, target: Proxy, task_id,
+	}));
+	await new Promise(resolve => setTimeout(resolve, 20));
+	await runtime.Deliver("t".repeat(32), Envelope("status", { state: "task_completed" }, {
+		message_id: "t".repeat(32), source: Worker, target: Proxy, task_id,
+	}));
+
+	assert.equal(await requested, "");
 });
 
 test("a provider task with no assistant text completes successfully with empty content", async () =>

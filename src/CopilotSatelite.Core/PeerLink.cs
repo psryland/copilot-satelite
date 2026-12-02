@@ -156,7 +156,30 @@ public sealed class PeerLink : IDisposable
 	public async Task SendAsync(Envelope message, CancellationToken cancel)
 	{
 		Protocol.Validate(message);
-		await SendFrameAsync(Frame(EPeerFrameKind.Envelope, message.MessageId, message), cancel).ConfigureAwait(false);
+		var completion = new TaskCompletionSource<PeerFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+		if (!m_pending.TryAdd(message.MessageId, completion))
+			throw new InvalidOperationException("An envelope send reused a message identifier.");
+
+		try
+		{
+			// Completion means the peer durably accepted this exact envelope, not merely that the local TLS
+			// stream buffered its bytes.
+			await SendFrameAsync(Frame(EPeerFrameKind.Envelope, message.MessageId, message), cancel).ConfigureAwait(false);
+			var response = await completion.Task.WaitAsync(cancel).ConfigureAwait(false);
+			if (response.Kind == EPeerFrameKind.Failure)
+				throw new ProtocolException(Read<PeerFailure>(response).Reason);
+
+			if (response.Kind != EPeerFrameKind.Result)
+				throw new ProtocolException($"An envelope send received an unexpected {response.Kind} response.");
+
+			var accepted = Read<PeerAcknowledged>(response);
+			if (accepted.Id != message.MessageId)
+				throw new ProtocolException("The peer acknowledged a different envelope.");
+		}
+		finally
+		{
+			m_pending.TryRemove(message.MessageId, out _);
+		}
 	}
 
 	public async Task<Envelope?> ReceiveAsync(CancellationToken cancel)
@@ -294,6 +317,9 @@ public sealed class PeerLink : IDisposable
 // state is recorded as it happens so an interrupted connection leaves an accurate record rather than a guess.
 public sealed class PeerSession(Store store, GrantBook grants)
 {
+	// The maximum wait for the peer to prove that one envelope reached durable storage.
+	public static readonly TimeSpan EnvelopeAcknowledgementTimeout = TimeSpan.FromSeconds(30);
+
 	private readonly Store m_store = store;
 	private readonly GrantBook m_grants = grants;
 
@@ -311,17 +337,48 @@ public sealed class PeerSession(Store store, GrantBook grants)
 		return new ResumeRequest { Version = Protocol.Version, DeviceId = device_id, Watermarks = watermarks, Revocations = revocations };
 	}
 
-	// Re-sends everything the peer's watermark says it is missing. A binding the peer did not mention is replayed
-	// in full, which is the honest interpretation of "I have nothing for this binding".
-	public async Task ReplayAsync(PeerLink link, IEnumerable<string> binding_ids, CancellationToken cancel)
+	// Re-sends everything the peer's watermark says it is missing. The link's read pump must already be active
+	// so each durable acknowledgement can complete the corresponding send.
+	public Task ReplayAsync(PeerLink link, IEnumerable<string> binding_ids, CancellationToken cancel)
 	{
+		// Direct callers use the same production acknowledgement bound as the router.
+		return ReplayAsync(link, binding_ids, EnvelopeAcknowledgementTimeout, cancel);
+	}
+
+	// Re-sends missing work with a caller-selected acknowledgement bound for focused timeout testing.
+	public async Task ReplayAsync(PeerLink link, IEnumerable<string> binding_ids, TimeSpan acknowledgement_timeout, CancellationToken cancel)
+	{
+		// Replay each binding from the durable point the peer reported during resume.
 		foreach (var binding_id in binding_ids)
 		{
+			// Preserve sequence order and bound each acknowledgement independently so a large backlog does not
+			// share one shrinking timeout.
 			var watermark = link.TheirResume.Watermarks.GetValueOrDefault(binding_id, -1L);
 			foreach (var row in m_store.Replay(binding_id, "outbound", watermark))
 			{
-				await link.SendAsync(Protocol.Deserialize(row.Frame), cancel).ConfigureAwait(false);
-				m_store.TransportResult(row.MessageId, ETransportState.Accepted, null);
+				// Mark attempted work before sending because losing the link makes its admission ambiguous.
+				using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+				timeout.CancelAfter(acknowledgement_timeout);
+				try
+				{
+					// Durable acknowledgement is the only transition from in-flight to accepted.
+					m_store.TransportResult(row.MessageId, ETransportState.InFlight, null);
+					await link.SendAsync(Protocol.Deserialize(row.Frame), timeout.Token).ConfigureAwait(false);
+					m_store.TransportResult(row.MessageId, ETransportState.Accepted, null);
+				}
+				catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
+				{
+					// A timeout cannot distinguish a lost acknowledgement from lost work.
+					var reason = $"The paired machine did not acknowledge replayed work within {acknowledgement_timeout.TotalSeconds:0.###} seconds.";
+					m_store.DeliveryResult(row.MessageId, EDeliveryState.AdmissionUnknown, reason);
+					throw new TimeoutException(reason);
+				}
+				catch (Exception error)
+				{
+					// Any other link failure after the attempt has the same ambiguous delivery outcome.
+					m_store.DeliveryResult(row.MessageId, EDeliveryState.AdmissionUnknown, error.Message);
+					throw;
+				}
 			}
 		}
 	}
@@ -341,10 +398,21 @@ public sealed class PeerSession(Store store, GrantBook grants)
 			{
 				case EPeerFrameKind.Envelope:
 				{
-					var message = frame.Payload.Deserialize<Envelope>(PeerLink.Json)
-						?? throw new ProtocolException("An envelope frame carried no envelope.");
-					Protocol.Validate(message);
-					await accept(message, cancel).ConfigureAwait(false);
+					try
+					{
+						// Acknowledge only after the receiver has durably accepted the envelope and completed any
+						// immediate local handoff required by its host.
+						var message = frame.Payload.Deserialize<Envelope>(PeerLink.Json)
+							?? throw new ProtocolException("An envelope frame carried no envelope.");
+						Protocol.Validate(message);
+						await accept(message, cancel).ConfigureAwait(false);
+						await link.RespondAsync(frame.CorrelationId, new PeerAcknowledged(message.MessageId), cancel).ConfigureAwait(false);
+					}
+					catch (ProtocolException error)
+					{
+						await link.RefuseAsync(frame.CorrelationId, error.Message, cancel).ConfigureAwait(false);
+						throw;
+					}
 					break;
 				}
 				case EPeerFrameKind.Offers:

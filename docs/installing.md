@@ -124,8 +124,9 @@ Binding does not start a replacement agent or a new session. It connects the two
 that are already open. The local session is a facade while the binding is active: the owning
 session receives each ordinary text prompt, performs its reasoning and tool work on the remote
 machine, and returns the final reply through the local model-provider request. The model that was
-selected before binding is restored when binding fails, is revoked, becomes stale, or the local
-bridge permanently disappears.
+selected before binding is restored when binding fails, is revoked, or becomes stale. A local
+tray restart preserves the binding and selected remote model while the extension keeps attempting
+to reconnect in the background.
 
 This provider mode is experimental. Ordinary prompts may include image blobs totalling at most
 10 MiB of decoded image data; the MIME type and display name are preserved when the worker
@@ -135,6 +136,12 @@ than adding the remote session to its global session list. Long-running work, re
 cancellation, and auxiliary model calls such as title generation and compaction need more
 two-machine testing. The current streaming response begins when the remote task completes, so it
 does not yet provide keepalive or progress chunks during a long profiling or UI task.
+
+The sending bridge requires the receiving bridge to acknowledge that each prompt was durably
+recorded. If a connection appears open but the other PC does not acknowledge within 30 seconds,
+the prompt fails visibly and the stale link is replaced instead of leaving the Host session
+waiting indefinitely. The worker Copilot session must also admit the prompt within 30 seconds;
+after admission, the remote task itself may run for as long as needed.
 
 To stop sharing, click the offer's row in the menu and confirm. Anything the other machine is
 doing through it stops immediately. The other session learns that the binding is gone on its next

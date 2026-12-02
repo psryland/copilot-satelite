@@ -5,19 +5,21 @@ import { ValidateRemoteRequest } from "./remote-provider.mjs";
 // How much unsent work the extension will hold while the bridge is away. Past this the session is told rather
 // than the outbox growing without limit, because unbounded growth turns a visible outage into a hidden one.
 export const MaxOutbox = 256;
+export const RemoteAdmissionTimeoutMs = 30000;
 
 // Carries one Copilot session's traffic to and from the local bridge. Everything it learns about the session
 // comes from SDK events, and everything it sends is a submission the bridge authorizes: this class has no
 // authority of its own.
 export class SessionRuntime
 {
-	constructor(session, bridge, role = null)
+	constructor(session, bridge, role = null, admission_timeout = RemoteAdmissionTimeoutMs)
 	{
 		if (role !== null && !["proxy", "worker"].includes(role))
 			throw new Error("A role is either proxy or worker.");
 
 		this.m_session = session;
 		this.m_bridge = bridge;
+		this.m_admission_timeout = admission_timeout;
 
 		// Unset until the session commits to one. A session cannot know at startup whether it will be offered
 		// to a machine or will drive one, and every rule below refuses a message that does not match, so an
@@ -127,7 +129,10 @@ export class SessionRuntime
 
 		// A provider request cannot complete through a binding that no longer exists.
 		for (const turn of this.m_remote_turns.values())
+		{
+			clearTimeout(turn.admission_timer);
 			turn.reject(new Error("The remote session disconnected before completing the turn."));
+		}
 
 		this.m_remote_turns.clear();
 		this.m_provider_tasks.clear();
@@ -171,6 +176,16 @@ export class SessionRuntime
 		if (this.m_role !== "proxy" || !this.Bound)
 			throw new Error("This session is not connected to a remote worker.");
 
+		// Refuse before creating durable remote work when the bridge already knows there is no usable peer or
+		// binding. A stale link is handled by the bridge's bounded acknowledgement wait during submission.
+		const status = await this.m_bridge.Request("status", {});
+		const binding = status.bindings?.find(candidate => candidate.binding_id === this.m_binding_id);
+		if (status.peer_connected !== true)
+			throw new Error("The paired machine is not connected.");
+
+		if (binding?.state !== "active")
+			throw new Error("The shared-session binding is no longer active.");
+
 		const task = ValidateRemoteRequest(remote_request);
 
 		// Register correlation before submission because the worker can answer before the bridge acknowledges a
@@ -180,7 +195,12 @@ export class SessionRuntime
 		{
 			const aborted = () =>
 			{
+				const current = this.m_remote_turns.get(task_id);
+				if (!current)
+					return;
+
 				this.m_remote_turns.delete(task_id);
+				clearTimeout(current.admission_timer);
 				reject(new Error("The local model request was cancelled before the remote turn completed."));
 			};
 			if (signal?.aborted)
@@ -189,7 +209,16 @@ export class SessionRuntime
 				return;
 			}
 
-			const turn = { replies: [], resolve, reject, signal, aborted };
+			// Admission has its own bound; execution after admission may legitimately be a long profiling or UI task.
+			const admission_timer = setTimeout(() =>
+			{
+				if (!this.m_remote_turns.delete(task_id))
+					return;
+
+				signal?.removeEventListener("abort", aborted);
+				reject(new Error(`The remote session did not admit the task within ${this.m_admission_timeout / 1000} seconds.`));
+			}, this.m_admission_timeout);
+			const turn = { replies: [], resolve, reject, signal, aborted, admission_timer };
 			this.m_remote_turns.set(task_id, turn);
 			this.m_provider_tasks.add(task_id);
 			if (this.m_provider_tasks.size > 256)
@@ -207,6 +236,7 @@ export class SessionRuntime
 				if (!this.m_remote_turns.delete(task_id))
 					return;
 
+				clearTimeout(admission_timer);
 				signal?.removeEventListener("abort", aborted);
 				reject(error);
 			});
@@ -303,6 +333,9 @@ export class SessionRuntime
 						this.m_tasks.set(runtime_id, message);
 
 					report("admitted", runtime_id);
+					if (message.kind === "task")
+						await this.Send("status", message, { state: "task_admitted" });
+
 					return;
 				}
 				case "request":
@@ -317,11 +350,21 @@ export class SessionRuntime
 				}
 				case "status":
 				{
-					// Session idle, not an individual model turn, completes the pending provider request.
 					const turn = this.m_remote_turns.get(message.task_id);
+					if (message.payload.state === "task_admitted")
+					{
+						if (turn)
+							clearTimeout(turn.admission_timer);
+
+						report("handled");
+						return;
+					}
+
+					// Session idle, not an individual model turn, completes the pending provider request.
 					if (turn && message.payload.state === "task_completed")
 					{
 						this.m_remote_turns.delete(message.task_id);
+						clearTimeout(turn.admission_timer);
 						turn.signal?.removeEventListener("abort", turn.aborted);
 						if (message.payload.aborted === true)
 							turn.reject(new Error("The remote session was stopped before completing the task."));

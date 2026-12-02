@@ -101,7 +101,7 @@ public sealed class StoreTests : IDisposable
 		var message = Make.Envelope();
 		store.Enqueue(message, "outbound");
 
-		store.TransportResult(message.MessageId, ETransportState.Accepted, null);
+		store.TransportResult(message.MessageId, ETransportState.InFlight, null);
 		store.DeliveryResult(message.MessageId, EDeliveryState.AdmissionUnknown, "connection lost before acknowledgement");
 
 		var row = store.Find(message.MessageId)!;

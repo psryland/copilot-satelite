@@ -242,14 +242,12 @@ link.OnAttach(async client =>
 	await session.log("Satelite reconnected to the bridge. Anything produced while it was away has been sent.");
 });
 
-// Reconnecting needs nothing but the tray application running, so it says plainly that nothing this session
-// produces can leave the machine until that is true again, rather than appearing to still be sharing.
+// A longer bridge outage is visible, but the binding and selected model remain intact while reconnection keeps
+// running in the background.
 link.OnGone(error => void runtime.Schedule(async () =>
 {
-	runtime.Detach();
-	await remote_model_mode.Restore();
 	await session.log(
-		`Satelite lost its bridge connection and cannot re-establish it (${error.message}). Start the Satelite tray application, then restart this session to share it again.`,
+		`Satelite cannot currently reach its local bridge (${error.message}). Start the Satelite tray application; this session will keep trying to reconnect.`,
 		{ level: "error" });
 }));
 

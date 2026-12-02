@@ -355,13 +355,17 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 
 		try
 		{
+			m_store.TransportResult(row.MessageId, ETransportState.InFlight, null);
 			await m_peer.SendAsync(sent, cancel).ConfigureAwait(false);
 			m_store.TransportResult(row.MessageId, ETransportState.Accepted, null);
 		}
 		catch (Exception error)
 		{
-			// Reaching the peer failed outright, which is a different fact from not knowing whether it arrived.
-			m_store.TransportResult(row.MessageId, ETransportState.TransportFailed, error.Message);
+			// The write began on a link that appeared live, but without the peer's durable acknowledgement the
+			// result is ambiguous and must never be replayed automatically.
+			m_store.TransportResult(row.MessageId, ETransportState.InFlight, error.Message);
+			m_store.DeliveryResult(row.MessageId, EDeliveryState.AdmissionUnknown, error.Message);
+			throw new ProtocolException($"The paired machine did not acknowledge the message: {error.Message}");
 		}
 
 		return new SubmitResult(row.MessageId, row.Sequence);

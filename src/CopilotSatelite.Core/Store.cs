@@ -350,7 +350,7 @@ public sealed class Store : IDisposable
 				update messages
 				set delivery = 'AdmissionUnknown', detail = $detail
 				where binding_id = $binding and direction = 'outbound'
-				  and transport = 'Accepted' and delivery in ('Pending', 'Claimed')
+				  and transport = 'InFlight' and delivery in ('Pending', 'Claimed')
 				""";
 			command.Parameters.AddWithValue("$binding", binding_id);
 			command.Parameters.AddWithValue("$detail", reason);

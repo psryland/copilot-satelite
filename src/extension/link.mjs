@@ -1,7 +1,7 @@
 import { BridgeClient } from "./bridge-client.mjs";
 
 // How long to wait before each reconnection attempt. The bridge is a local process, so an outage is usually a
-// restart measured in seconds; the delays lengthen so a bridge that is gone for good is not polled forever.
+// restart measured in seconds; later attempts continue at the final cadence without discarding session state.
 export const RetryDelays = [250, 1000, 5000, 15000];
 
 // Keeps a session attached to its bridge across a dropped pipe. The token that opened a connection is spent
@@ -26,8 +26,8 @@ export class BridgeLink
 		this.m_on_attach = handler;
 	}
 
-	// Called when the session can no longer reach its bridge and has stopped trying, which is a state cleared
-	// by starting the tray application and restarting the session.
+	// Called once when the initial quick recovery attempts are exhausted. Reconnection continues in the
+	// background so restarting the tray does not require rebinding or restarting the Copilot session.
 	OnGone(handler)
 	{
 		this.m_on_gone = handler;
@@ -75,8 +75,11 @@ export class BridgeLink
 		let renewal = this.m_client?.Renewal ?? null;
 		this.m_client = null;
 
-		for (const delay of RetryDelays)
+		let attempt = 0;
+		let reported = false;
+		while (!this.m_stopped)
 		{
+			const delay = RetryDelays[Math.min(attempt, RetryDelays.length - 1)];
 			await this.m_wait(delay);
 			if (this.m_stopped)
 				return;
@@ -94,10 +97,14 @@ export class BridgeLink
 				// all leaves it good. A bridge that restarted has forgotten it, and refuses it rather than
 				// failing to answer; either way the next attempt enrols, which it cannot refuse for that reason.
 				renewal = null;
+				++attempt;
+				if (!reported && attempt >= RetryDelays.length)
+				{
+					reported = true;
+					this.m_on_gone?.(error);
+				}
 			}
 		}
-
-		this.m_on_gone?.(error);
 	}
 
 	Stop()

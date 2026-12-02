@@ -71,6 +71,17 @@ public sealed class BridgeTests : IDisposable
 		return Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id, sequence: sequence);
 	}
 
+	// Completes the result frames that a production PeerSession read pump would route back to pending sends.
+	private async Task CompleteResponsesAsync(PeerLink link, int count)
+	{
+		for (var index = 0; index != count; ++index)
+		{
+			var response = await link.ReceiveFrameAsync(m_cancel.Token)
+				?? throw new InvalidOperationException("The peer closed before acknowledging the expected envelope.");
+			link.Complete(response);
+		}
+	}
+
 	[Fact]
 	public async Task Work_queued_on_one_machine_arrives_in_the_other_machines_store()
 	{
@@ -92,10 +103,13 @@ public sealed class BridgeTests : IDisposable
 			desktop_link.ExchangeResumeAsync(desktop_session.DescribeResume("desktop", [binding_id]), m_cancel.Token),
 			laptop_link.ExchangeResumeAsync(laptop_session.DescribeResume("laptop", [binding_id]), m_cancel.Token));
 
+		var pumping = laptop_session.PumpAsync(laptop_link, m_cancel.Token);
+		var responses = CompleteResponsesAsync(desktop_link, 1);
 		await desktop_session.ReplayAsync(desktop_link, [binding_id], m_cancel.Token);
+		await responses;
 		desktop_link.Dispose();
 
-		await laptop_session.PumpAsync(laptop_link, m_cancel.Token).WaitAsync(TimeSpan.FromSeconds(15), m_cancel.Token);
+		await pumping.WaitAsync(TimeSpan.FromSeconds(15), m_cancel.Token);
 
 		Assert.Equal(sent.MessageId, laptop_store.Find(sent.MessageId)?.MessageId);
 	}
@@ -127,18 +141,24 @@ public sealed class BridgeTests : IDisposable
 			desktop_link.ExchangeResumeAsync(desktop_session.DescribeResume("desktop", [binding_id]), m_cancel.Token),
 			laptop_link.ExchangeResumeAsync(laptop_session.DescribeResume("laptop", [binding_id]), m_cancel.Token));
 
-		await desktop_session.ReplayAsync(desktop_link, [binding_id], m_cancel.Token);
-		desktop_link.Dispose();
+		var responses = CompleteResponsesAsync(desktop_link, 2);
+		var replaying = desktop_session.ReplayAsync(desktop_link, [binding_id], m_cancel.Token);
 
 		// Reading the frames directly proves what crossed the connection. Pumping them into the store would let
 		// the receiver's duplicate suppression hide a re-sent message and make this pass regardless.
 		var arrived = new List<Envelope>();
-		while (await laptop_link.ReceiveAsync(m_cancel.Token).WaitAsync(TimeSpan.FromSeconds(15), m_cancel.Token) is { } received)
+		while (arrived.Count != 2)
 		{
+			var received = await laptop_link.ReceiveAsync(m_cancel.Token).WaitAsync(TimeSpan.FromSeconds(15), m_cancel.Token)
+				?? throw new InvalidOperationException("The sender closed before replaying the expected envelope.");
 			arrived.Add(received);
 			laptop_grants.Authorize(received);
 			laptop_store.Enqueue(received, "inbound");
+			await laptop_link.RespondAsync(received.MessageId, new PeerAcknowledged(received.MessageId), m_cancel.Token);
 		}
+		await replaying;
+		await responses;
+		desktop_link.Dispose();
 
 		Assert.Equal([messages[1].MessageId, messages[2].MessageId], arrived.Select(x => x.MessageId));
 
@@ -172,10 +192,11 @@ public sealed class BridgeTests : IDisposable
 			desktop_link.ExchangeResumeAsync(desktop_session.DescribeResume("desktop", [binding_id]), m_cancel.Token),
 			laptop_link.ExchangeResumeAsync(laptop_session.DescribeResume("laptop", [binding_id]), m_cancel.Token));
 
-		await desktop_session.ReplayAsync(desktop_link, [binding_id], m_cancel.Token);
-
-		var refusal = await Assert.ThrowsAsync<ProtocolException>(async () =>
-			await laptop_session.PumpAsync(laptop_link, m_cancel.Token).WaitAsync(TimeSpan.FromSeconds(15), m_cancel.Token));
+		var responses = CompleteResponsesAsync(desktop_link, 1);
+		var pumping = laptop_session.PumpAsync(laptop_link, m_cancel.Token);
+		await Assert.ThrowsAsync<ProtocolException>(() => desktop_session.ReplayAsync(desktop_link, [binding_id], m_cancel.Token));
+		await responses;
+		var refusal = await Assert.ThrowsAsync<ProtocolException>(async () => await pumping.WaitAsync(TimeSpan.FromSeconds(15), m_cancel.Token));
 
 		// Asserting the reason keeps this from passing because the binding was simply never known.
 		Assert.Contains("revoked", refusal.Message, StringComparison.OrdinalIgnoreCase);
@@ -205,8 +226,10 @@ public sealed class BridgeTests : IDisposable
 			laptop_link.ExchangeResumeAsync(laptop_session.DescribeResume("laptop", [binding_id]), m_cancel.Token));
 
 		// The peer never acknowledges, so the sender cannot know whether the work was admitted.
-		await desktop_session.ReplayAsync(desktop_link, [binding_id], m_cancel.Token);
+		var replaying = desktop_session.ReplayAsync(desktop_link, [binding_id], m_cancel.Token);
+		await Task.Delay(100, m_cancel.Token);
 		desktop_link.Dispose();
+		await Assert.ThrowsAnyAsync<Exception>(() => replaying);
 
 		desktop_store.MarkUnacknowledgedAsUnknown(binding_id, "the link dropped");
 

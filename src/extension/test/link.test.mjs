@@ -121,21 +121,25 @@ test("a refused or unreachable bridge is retried by enrolling", async () =>
 	assert.deepEqual(waiter.waited, RetryDelays.slice(0, 3));
 });
 
-// A bridge that never comes back must not be polled forever; the human is told the session cannot share.
-test("a bridge that never returns ends the link rather than retrying forever", async () =>
+// Exhausting the quick attempts reports the outage but keeps trying at the final cadence.
+test("a bridge that remains unavailable is reported once and still reconnects", async () =>
 {
 	const first = FakeClient("renewal-1");
-	const dialler = Dialler([first, ...RetryDelays.map(() => new Error("ENOENT"))]);
+	const replacement = FakeClient("renewal-2");
+	const dialler = Dialler([first, ...RetryDelays.map(() => new Error("ENOENT")), replacement]);
 	const gone = [];
-	const link = new BridgeLink(Config, { connect: dialler.connect, wait: Waiter().wait });
+	const waiter = Waiter();
+	const link = new BridgeLink(Config, { connect: dialler.connect, wait: waiter.wait });
 	link.OnGone(error => gone.push(error));
 
 	await link.Start();
 	first.Drop();
 	await Settle();
 
-	assert.equal(dialler.attempts.length, RetryDelays.length + 1);
+	assert.equal(dialler.attempts.length, RetryDelays.length + 2);
 	assert.equal(gone.length, 1);
+	assert.equal(link.Client, replacement);
+	assert.equal(waiter.waited.at(-1), RetryDelays.at(-1));
 });
 
 // Every connection is handed over the same way, so the reconnected one is wired up exactly like the first.
@@ -188,11 +192,11 @@ test("a bridge that is not running yet does not fail the session", async () =>
 	assert.deepEqual(dialler.attempts.map(Claim), [`enrol:${Session.instance_id}`, `enrol:${Session.instance_id}`]);
 });
 
-// A bridge that never appears must still leave the session usable, so the link reports that it has given up
-// rather than throwing out of startup.
-test("a bridge that never appears is reported rather than thrown", async () =>
+// A bridge absent at startup is reported after the quick attempts, while the next background attempt may attach.
+test("a bridge absent at startup is reported without ending recovery", async () =>
 {
-	const dialler = Dialler(RetryDelays.map(() => new Error("no pipe")).concat(new Error("no pipe")));
+	const replacement = FakeClient();
+	const dialler = Dialler([...RetryDelays.map(() => new Error("no pipe")), new Error("no pipe"), replacement]);
 	const gone = [];
 	const link = new BridgeLink(Config, { connect: dialler.connect, wait: Waiter().wait });
 	link.OnGone(error => { gone.push(error); });
@@ -202,4 +206,5 @@ test("a bridge that never appears is reported rather than thrown", async () =>
 
 	assert.equal(gone.length, 1);
 	assert.equal(gone[0].message, "no pipe");
+	assert.equal(link.Client, replacement);
 });

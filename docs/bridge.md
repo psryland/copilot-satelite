@@ -54,6 +54,19 @@ it was fenced, rather than surfacing as a transport error that a caller might re
 Every message is recorded durably before it is sent, and carries a per-binding, per-direction
 sequence number.
 
+An envelope is **in flight** after writing starts and becomes transport **accepted** only when the
+other bridge confirms that it durably recorded that exact message id. A successful local TLS
+write is not acceptance: a half-open connection can buffer bytes after the other application has
+already lost its side of the peer link. Missing acknowledgement for 30 seconds retires that stale
+link, reports the provider request as failed, and leaves the attempted message with an unknown
+outcome rather than replaying it automatically.
+
+Provider tasks have a second 30-second admission bound. The worker extension emits
+`task_admitted` as soon as its Copilot runtime accepts the prompt; that clears the bound while the
+actual profiling, UI testing, or other agentic work remains unlimited. A worker session that is
+closed, disconnected from its local bridge, or unable to accept the prompt therefore fails
+visibly instead of leaving the Host turn spinning forever.
+
 On reconnect each side sends a **resume request** describing, for every binding, the highest
 sequence it has received *contiguously*, together with any bindings it has revoked. Contiguous is
 the important word: a gap means everything after the gap is treated as not received, so nothing
@@ -209,14 +222,15 @@ the other machine is already waiting on.
 
 Every failed attempt falls back to enrolling. A bridge that restarted has forgotten the renewal
 and would refuse it, and there is no way to tell that apart from a bridge that is merely not
-listening yet, so the session stops guessing and names itself instead. It gives up only after the
-retries are exhausted, which means the tray application is not running at all.
+listening yet, so the session stops guessing and names itself instead. The short retry sequence
+reports a continuing outage, then reconnection continues every 15 seconds without discarding the
+session's binding or changing its selected model.
 
 The very first connection is treated as a reconnection that has already failed once. The tray
 application is not a startup service, so a session more often than not starts before the bridge
 exists, and that must leave the session working and waiting rather than failing its extension.
-Nothing the session produces can leave the machine until the bridge is there, but the session
-itself is unaffected.
+Nothing the session produces can leave the machine until the bridge is there, but restarting the
+tray application no longer requires restarting or rebinding the Copilot session.
 
 ## Exporting progress
 

@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 
 // The protocol version this client speaks. A bridge on a different version refuses the frame rather than
 // guessing at its meaning, so a mismatch is reported instead of half-working.
-export const Version = 2;
+export const Version = 3;
 
 export function NewId()
 {

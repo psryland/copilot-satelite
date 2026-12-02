@@ -21,7 +21,7 @@ public sealed class AmbiguityTests : IDisposable
 	private StoredMessage InFlight(long sequence = 0)
 	{
 		var stored = m_store.Enqueue(Make.Envelope(source: m_source, target: m_target, binding_id: m_binding, sequence: sequence), "outbound");
-		m_store.TransportResult(stored.MessageId, ETransportState.Accepted, null);
+		m_store.TransportResult(stored.MessageId, ETransportState.InFlight, null);
 		return stored;
 	}
 

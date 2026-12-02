@@ -375,7 +375,7 @@ public sealed class PeerLinkTests : IDisposable
 		using var client_link = await PeerLink.ConnectAsync(client_socket.GetStream(), client_identity, client_trust, "desktop", m_cancel.Token);
 
 		var exchange = client_link.ExchangeResumeAsync(Resume("laptop"), m_cancel.Token);
-		await client_link.SendAsync(sent, m_cancel.Token);
+		var sending = client_link.SendAsync(sent, m_cancel.Token);
 
 		// Give both frames time to arrive before the server reads anything at all.
 		await Task.Delay(250, m_cancel.Token);
@@ -385,8 +385,13 @@ public sealed class PeerLinkTests : IDisposable
 		await exchange;
 
 		var received = await server_link.ReceiveAsync(m_cancel.Token).WaitAsync(TimeSpan.FromSeconds(10), m_cancel.Token);
+		await server_link.RespondAsync(received!.MessageId, new PeerAcknowledged(received.MessageId), m_cancel.Token);
+		var response = await client_link.ReceiveFrameAsync(m_cancel.Token)
+			?? throw new InvalidOperationException("The server closed before acknowledging the envelope.");
+		client_link.Complete(response);
+		await sending;
 
-		Assert.Equal(sent.MessageId, received!.MessageId);
+		Assert.Equal(sent.MessageId, received.MessageId);
 	}
 
 	public void Dispose()

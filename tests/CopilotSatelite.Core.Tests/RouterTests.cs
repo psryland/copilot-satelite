@@ -84,6 +84,25 @@ public sealed class RouterTests : IDisposable
 		throw new TimeoutException("The router never reached the expected state.");
 	}
 
+	// Receives one durable envelope and completes the acknowledgement its sender is awaiting.
+	private async Task<Envelope> ReceiveAndAcknowledgeAsync(PeerLink link)
+	{
+		var message = await link.ReceiveAsync(m_cancel.Token)
+			?? throw new InvalidOperationException("The peer closed before sending the expected envelope.");
+		await link.RespondAsync(message.MessageId, new PeerAcknowledged(message.MessageId), m_cancel.Token);
+		return message;
+	}
+
+	// A directly driven link needs a small result pump because production links always have PeerSession doing it.
+	private async Task SendAndReceiveAcknowledgementAsync(PeerLink link, Envelope message)
+	{
+		var sending = link.SendAsync(message, m_cancel.Token);
+		var response = await link.ReceiveFrameAsync(m_cancel.Token)
+			?? throw new InvalidOperationException("The peer closed before acknowledging the envelope.");
+		link.Complete(response);
+		await sending;
+	}
+
 	// Runs both ends of one authenticated connection until the test closes it. Binding negotiation uses the
 	// same read pumps as ordinary envelopes, so both sides have to be serving for a request to receive a reply.
 	private async Task<(Store desktop_store, Store laptop_store, PeerRouter desktop, PeerRouter laptop, Task desktop_serving, Task laptop_serving)> RunningPair(
@@ -127,6 +146,48 @@ public sealed class RouterTests : IDisposable
 		Assert.False(router.Connected);
 		Assert.Null(router.DeviceId);
 		await Assert.ThrowsAsync<InvalidOperationException>(() => router.SendAsync(Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id), m_cancel.Token));
+	}
+
+	[Fact]
+	public async Task A_peer_that_does_not_acknowledge_is_dropped_after_the_bound()
+	{
+		// Use the production timeout path with a short test-only bound.
+		using var store = NewStore();
+		var (grants, _, binding_id) = SharedBinding();
+		using var router = new PeerRouter(store, grants, "desktop", TimeSpan.FromMilliseconds(100));
+		var (link, far) = await ConnectedPair();
+		using var _ = far;
+		var serving = router.ServeAsync(link, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		await AnswerResumeAsync(far, binding_id);
+		await WaitUntilAsync(() => router.Connected);
+
+		// Reading without acknowledging recreates the one-sided stale connection observed in the live test.
+		var work = Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id, sequence: 0);
+		var sending = router.SendAsync(work, m_cancel.Token);
+		Assert.Equal(work.MessageId, (await far.ReceiveAsync(m_cancel.Token))!.MessageId);
+		await Assert.ThrowsAsync<TimeoutException>(() => sending);
+		await WaitUntilAsync(() => !router.Connected);
+		await serving;
+	}
+
+	[Fact]
+	public async Task Replayed_work_that_is_not_acknowledged_retires_the_link_after_the_bound()
+	{
+		// Queue work before the connection so the reconnect replay path owns the acknowledgement wait.
+		using var store = NewStore();
+		var (grants, _, binding_id) = SharedBinding();
+		var work = store.Append(Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id, sequence: 0), "outbound");
+		using var router = new PeerRouter(store, grants, "desktop", TimeSpan.FromMilliseconds(100));
+		var (link, far) = await ConnectedPair();
+		using var _ = far;
+		var serving = router.ServeAsync(link, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		await AnswerResumeAsync(far, binding_id);
+
+		// Receiving without acknowledging must bound replay just as it bounds a live send.
+		Assert.Equal(work.MessageId, (await far.ReceiveAsync(m_cancel.Token))!.MessageId);
+		await Assert.ThrowsAsync<TimeoutException>(() => serving);
+		Assert.False(router.Connected);
+		Assert.Equal(EDeliveryState.AdmissionUnknown, Assert.Single(store.Unresolved(binding_id)).Delivery);
 	}
 
 	[Fact]
@@ -241,8 +302,9 @@ public sealed class RouterTests : IDisposable
 		var serving = router.ServeAsync(desktop_link, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await AnswerResumeAsync(laptop_link, binding_id);
 
-		var arrived = await laptop_link.ReceiveAsync(m_cancel.Token);
+		var arrived = await ReceiveAndAcknowledgeAsync(laptop_link);
 		Assert.Equal(held.MessageId, arrived!.MessageId);
+		await WaitUntilAsync(() => store.Find(held.MessageId)?.Transport == ETransportState.Accepted);
 		Assert.Equal(ETransportState.Accepted, store.Find(held.MessageId)!.Transport);
 
 		laptop_link.Dispose();
@@ -264,7 +326,7 @@ public sealed class RouterTests : IDisposable
 		await AnswerResumeAsync(laptop_link, binding_id);
 
 		var inbound = Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id, sequence: 0);
-		await laptop_link.SendAsync(inbound, m_cancel.Token);
+		await SendAndReceiveAcknowledgementAsync(laptop_link, inbound);
 		await WaitUntilAsync(() => accepted.Count == 1);
 
 		// The router does not record it itself; the bridge decides what happens to arriving work.
@@ -299,8 +361,9 @@ public sealed class RouterTests : IDisposable
 		// The kept link is still the one the bridge sends on.
 		Assert.True(router.Connected);
 		var work = Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id, sequence: 0);
-		await router.SendAsync(work, m_cancel.Token);
-		Assert.Equal(work.MessageId, (await kept_far.ReceiveAsync(m_cancel.Token))!.MessageId);
+		var sending = router.SendAsync(work, m_cancel.Token);
+		Assert.Equal(work.MessageId, (await ReceiveAndAcknowledgeAsync(kept_far)).MessageId);
+		await sending;
 
 		kept_far.Dispose();
 		await keeping;
@@ -331,8 +394,9 @@ public sealed class RouterTests : IDisposable
 		Assert.True(router.Connected);
 
 		var work = Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id, sequence: 0);
-		await router.SendAsync(work, m_cancel.Token);
-		Assert.Equal(work.MessageId, (await second_far.ReceiveAsync(m_cancel.Token))!.MessageId);
+		var sending = router.SendAsync(work, m_cancel.Token);
+		Assert.Equal(work.MessageId, (await ReceiveAndAcknowledgeAsync(second_far)).MessageId);
+		await sending;
 
 		second_far.Dispose();
 		await second_serving;
