@@ -179,7 +179,21 @@ public sealed class PairingCeremony
 		// The recorded fingerprint is the observed one. Recording the claimed one would undo the ceremony: the
 		// machine that was confirmed is the one holding this key.
 		State = EPairingState.Paired;
-		Result = new PairedPeer(m_their_offer!.DeviceId, m_their_fingerprint!, m_their_offer.DisplayName);
+		var relay_key = DeriveRelayKey(m_fingerprint, Offer.Nonce, m_their_fingerprint!, m_their_offer!.Nonce);
+		Result = new PairedPeer(m_their_offer.DeviceId, m_their_fingerprint!, m_their_offer.DisplayName, relay_key);
+	}
+
+	// Derives the relay pipe key the pair uses to find each other when they cannot connect directly. Both machines
+	// compute the same key from the same inputs as the code. The nonces travelled only inside the pairing TLS, so
+	// nobody else, including the relay, can compute it.
+	public static string DeriveRelayKey(string own_fingerprint, string own_nonce, string their_fingerprint, string their_nonce)
+	{
+		// Sorted for the same reason as the code, and labelled differently so the key reveals nothing about the code.
+		var ours = $"{own_fingerprint}:{own_nonce}";
+		var theirs = $"{their_fingerprint}:{their_nonce}";
+		var (first, second) = string.CompareOrdinal(ours, theirs) <= 0 ? (ours, theirs) : (theirs, ours);
+		var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"copilot-satelite:relay:{Protocol.Version}:{first}:{second}"));
+		return Convert.ToHexStringLower(hash);
 	}
 
 	// Derives the code from both certificates and both nonces. The two sides are sorted so that each machine

@@ -19,8 +19,9 @@ public sealed class PeerRejectedException(EPeerRejection reason, string message)
 }
 
 // A device this machine has paired with. The fingerprint is what pairing established; the display name exists
-// only for the user interface and is never used to decide whether a peer is trusted.
-public sealed record PairedPeer(string DeviceId, string Fingerprint, string DisplayName);
+// only for the user interface and is never used to decide whether a peer is trusted. The relay key is the private
+// pipe key the pair use to meet at the relay when they cannot connect directly.
+public sealed record PairedPeer(string DeviceId, string Fingerprint, string DisplayName, string RelayKey);
 
 // The set of peers this machine will talk to. Trust is explicit: a peer that is not in this set is refused even
 // if it presents a certificate signed by something the operating system would otherwise accept.
@@ -33,6 +34,9 @@ public sealed class PeerTrust
 	{
 		if (string.IsNullOrWhiteSpace(peer.Fingerprint))
 			throw new ProtocolException("A paired peer must have a fingerprint.");
+
+		if (!Ids.IsHash(peer.RelayKey))
+			throw new ProtocolException("A paired peer must have a relay key.");
 
 		lock (m_lock)
 		{

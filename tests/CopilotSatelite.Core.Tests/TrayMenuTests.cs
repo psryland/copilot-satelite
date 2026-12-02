@@ -179,7 +179,7 @@ public class TrayMenuTests
 
 	private static PairedPeer Peer(string device_id, string name)
 	{
-		return new PairedPeer(device_id, new string('a', 64), name);
+		return new PairedPeer(device_id, new string('a', 64), name, new string('f', 64));
 	}
 
 	private static TrayState State(string machine, params PairedPeer[] peers)

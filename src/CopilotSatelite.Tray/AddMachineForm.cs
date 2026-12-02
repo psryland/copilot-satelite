@@ -1,38 +1,34 @@
-using System.Net;
-using System.Net.Sockets;
 using CopilotSatelite.Core;
 
 namespace CopilotSatelite.Tray;
 
-// The add-a-machine window. This machine announces itself, and accepts calls, for exactly as long as this window
-// is open, which is why both are started here rather than when the application starts.
+// The add-a-PC window. Two PCs pair through the relay: this window shows a code for the other PC's user to type,
+// and accepts the other PC's code in return. Whichever code is used, both people then compare a six-digit number,
+// which is what proves the two PCs are talking to each other. This PC waits at the relay only while the window is open.
 internal sealed class AddMachineForm : Form
 {
 	private readonly MachineIdentity m_identity;
-	private readonly ListBox m_found = new() { Dock = DockStyle.Fill, IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle };
-	private readonly Label m_note = new();
-	private readonly Label m_searching = new();
+	private readonly Uri m_relay;
+	private readonly string m_code = PairingCode.Create();
+	private readonly Label m_shown = new();
+	private readonly TextBox m_typed = new();
+	private readonly Label m_status = new();
 	private readonly Button m_pair = new() { Text = "Pair PCs", Enabled = false };
-	private readonly System.Windows.Forms.Timer m_refresh = new() { Interval = 500 };
 	private readonly CancellationTokenSource m_closing = new();
-	private readonly MulticastChannel? m_channel;
-	private readonly Discovery? m_discovery;
-	private readonly TcpListener? m_listener;
-	private readonly string? m_fault;
-	private Beacon[] m_visible = [];
+	private CancellationTokenSource? m_hosting;
 	private bool m_busy;
 
 	// The machine that was added, if the two people agreed. The window reports it rather than writing it so that
 	// what is kept stays the responsibility of the part of the application that owns the store.
 	public PairedPeer? Added { get; private set; }
 
-	public AddMachineForm(MachineIdentity identity)
+	public AddMachineForm(MachineIdentity identity, Uri relay)
 	{
+		// Lay out the code to read out, the box for the other PC's code, and a status line.
 		m_identity = identity;
+		m_relay = relay;
 
 		DialogVisuals.Configure(this, "Add a PC", new Size(520, 430));
-		m_found.Font = new Font("Segoe UI", 10F, FontStyle.Regular, GraphicsUnit.Point);
-		m_found.ItemHeight = 26;
 
 		var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
 		var content = new TableLayoutPanel
@@ -40,184 +36,147 @@ internal sealed class AddMachineForm : Form
 			Dock = DockStyle.Fill,
 			Padding = new Padding(24, 18, 24, 18),
 			ColumnCount = 1,
-			RowCount = 4,
+			RowCount = 5,
 		};
-		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 66F));
 		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
+		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 70F));
+		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
+		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
 		content.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
 
-		m_note.Dock = DockStyle.Fill;
-		m_note.BackColor = DialogVisuals.Information;
-		m_note.ForeColor = DialogVisuals.BodyText;
-		m_note.Padding = new Padding(14, 10, 14, 10);
-		m_note.TextAlign = ContentAlignment.MiddleLeft;
-		m_note.Margin = new Padding(0, 0, 0, 10);
+		m_shown.Dock = DockStyle.Fill;
+		m_shown.Text = m_code;
+		m_shown.Font = new Font("Consolas", 28F, FontStyle.Bold, GraphicsUnit.Point);
+		m_shown.BackColor = DialogVisuals.Information;
+		m_shown.ForeColor = DialogVisuals.BodyText;
+		m_shown.TextAlign = ContentAlignment.MiddleCenter;
+		m_shown.Margin = new Padding(0, 0, 0, 10);
 
-		m_searching.Dock = DockStyle.Fill;
-		m_searching.Text = "Searching for nearby PCs...";
-		m_searching.ForeColor = DialogVisuals.MutedText;
-		m_searching.TextAlign = ContentAlignment.MiddleLeft;
-		m_searching.Margin = new Padding(0, 8, 0, 0);
+		m_typed.Dock = DockStyle.Fill;
+		m_typed.Font = new Font("Consolas", 14F, FontStyle.Regular, GraphicsUnit.Point);
+		m_typed.CharacterCasing = CharacterCasing.Upper;
+		m_typed.MaxLength = 16;
+		m_typed.PlaceholderText = "XXXX-XXXX";
 
-		content.Controls.Add(m_note, 0, 0);
-		content.Controls.Add(DialogVisuals.FieldLabel("Nearby PCs"), 0, 1);
-		content.Controls.Add(m_found, 0, 2);
-		content.Controls.Add(m_searching, 0, 3);
+		m_status.Dock = DockStyle.Fill;
+		m_status.ForeColor = DialogVisuals.MutedText;
+		m_status.TextAlign = ContentAlignment.TopLeft;
+		m_status.Margin = new Padding(0, 8, 0, 0);
+
+		content.Controls.Add(DialogVisuals.FieldLabel("Type this code on the other PC"), 0, 0);
+		content.Controls.Add(m_shown, 0, 1);
+		content.Controls.Add(DialogVisuals.FieldLabel("Or type the code shown on the other PC"), 0, 2);
+		content.Controls.Add(m_typed, 0, 3);
+		content.Controls.Add(m_status, 0, 4);
 
 		Controls.Add(content);
 		Controls.Add(DialogVisuals.ActionBar(m_pair, cancel));
 		Controls.Add(DialogVisuals.Header(
 			"Add a PC",
-			"Open this window on both PCs, then choose one below."));
+			"Open this window on both PCs, then type one PC's code into the other."));
 
-		m_found.SelectedIndexChanged += (_, _) => Enable_pairing();
-		m_found.DoubleClick += (_, _) => Pair_selected();
-		m_pair.Click += (_, _) => Pair_selected();
+		m_typed.TextChanged += (_, _) => Enable_pairing();
+		m_pair.Click += (_, _) => Join_typed();
+		AcceptButton = m_pair;
 		CancelButton = cancel;
 
-		try
-		{
-			m_channel = new MulticastChannel();
-			m_discovery = new Discovery(Announcement(), m_channel);
-
-			// Whichever person clicks first does the calling, so this machine must be ready to be called for as
-			// long as the other person can see it.
-			m_listener = new TcpListener(IPAddress.Any, Protocol.PeerPort);
-			m_listener.Start();
-		}
-		catch (Exception error)
-		{
-			// A machine with multicast or the port blocked is more use being told what went wrong than being
-			// shown a window that cannot explain itself.
-			m_fault = error.Message;
-		}
-
-		m_note.Text = m_fault is null
-			? $"Visible to nearby PCs as \u201c{identity.DisplayName}\u201d."
-			: $"This PC cannot be paired on this network.\n{m_fault}";
-
-		if (m_fault != null)
-		{
-			m_note.BackColor = DialogVisuals.Error;
-			m_searching.Text = "Discovery is unavailable.";
-		}
-
-		if (m_discovery != null)
-			_ = m_discovery.RunAsync(m_closing.Token);
-
-		if (m_listener != null)
-			_ = Answer_calls();
-
-		m_refresh.Tick += (_, _) => Refresh_list();
-		m_refresh.Start();
-		Refresh_list();
+		_ = Host_code();
 	}
 
-	// What this machine says about itself. The fingerprint is a hint only: the one that decides the code is the
-	// certificate seen in the handshake, so a machine lying here gets a code that does not match the other screen.
-	private Beacon Announcement()
+	// Waits at the relay under this window's code until the other PC's user types it, then pairs with that PC.
+	// Keeps waiting until the window closes or this user types the other PC's code instead.
+	private async Task Host_code()
 	{
-		return new Beacon
-		{
-			Version = Protocol.Version,
-			DeviceId = m_identity.DeviceId,
-			DisplayName = m_identity.DisplayName,
-			HostName = Dns.GetHostName(),
-			Port = Protocol.PeerPort,
-			Fingerprint = m_identity.Fingerprint,
-		};
-	}
+		// A fresh hosting scope, so typing the other PC's code can stop this one without closing the window.
+		var hosting = CancellationTokenSource.CreateLinkedTokenSource(m_closing.Token);
+		m_hosting = hosting;
+		Status("Waiting for the other PC...", error: false);
 
-	private void Refresh_list()
-	{
-		var visible = m_discovery?.Visible.ToArray() ?? [];
-		var wanted = visible.Select(b => $"{b.DisplayName}  ({b.HostName})").ToArray();
-
-		// Rewriting the list every tick would drop the selection under the user's hand, so it is only replaced
-		// when what is on screen no longer matches what is out there.
-		if (m_found.Items.Cast<string>().SequenceEqual(wanted))
-			return;
-
-		var chosen = m_found.SelectedItem as string;
-		m_visible = visible;
-		m_found.BeginUpdate();
-		m_found.Items.Clear();
-		m_found.Items.AddRange([.. wanted]);
-		if (chosen != null)
-			m_found.SelectedItem = chosen;
-
-		m_found.EndUpdate();
-		m_searching.Text = wanted.Length == 0
-			? "Searching for nearby PCs..."
-			: $"{wanted.Length} nearby PC{(wanted.Length == 1 ? "" : "s")} found";
-		Enable_pairing();
-	}
-
-	// Calls the machine the user picked out of the list.
-	private async void Pair_selected()
-	{
-		var chosen = m_found.SelectedIndex;
-		if (m_busy || chosen < 0 || chosen >= m_visible.Length)
-			return;
-
-		var beacon = m_visible[chosen];
-		Busy(true);
-		try
-		{
-			using var attempt = await PairingLink.DialAsync(m_identity, beacon.HostName, beacon.Port, m_closing.Token);
-			await Settle(attempt, beacon.DisplayName);
-		}
-		catch (Exception error) when (error is not OperationCanceledException)
-		{
-			Explain($"Could not pair with \u201c{beacon.DisplayName}\u201d.\n\n{error.Message}");
-		}
-		finally
-		{
-			Busy(false);
-		}
-	}
-
-	// Takes calls from machines whose users picked this one, for as long as the window is open.
-	private async Task Answer_calls()
-	{
-		while (!m_closing.IsCancellationRequested)
+		while (!hosting.IsCancellationRequested)
 		{
 			try
 			{
-				using var attempt = await PairingLink.AnswerAsync(m_listener!, m_identity, m_closing.Token);
+				// The relay gives up on a lone wait after a while, so a returned attempt is the only way out of the loop.
+				using var attempt = await PairingLink.HostAsync(m_identity, m_relay, m_code, hosting.Token);
+				Busy(true);
+				try
+				{
+					await Settle(attempt);
+				}
+				finally
+				{
+					Busy(false);
+				}
 
-				// The call is answered off the user interface thread, and everything from here on puts a
-				// question to the person sitting in front of this window.
-				await (Task)Invoke(() => Answer(attempt));
+				if (Added is not null)
+					return;
+
+				Status("Waiting for the other PC...", error: false);
 			}
-			catch (OperationCanceledException)
+			catch (OperationCanceledException) when (hosting.IsCancellationRequested)
 			{
 				return;
 			}
-			catch (Exception)
+			catch (Exception error) when (!hosting.IsCancellationRequested)
 			{
-				// One failed call says nothing about the next, and the usual cause is the other person closing
-				// their window part way through. The window stays open and keeps listening.
+				// The relay may be unreachable, or the other PC left part way through. Say so, then try again.
+				if (error is not IOException)
+					Status($"Cannot reach the pairing service. Retrying...\n{error.Message}", error: true);
+
+				await Task.Delay(TimeSpan.FromSeconds(3), hosting.Token).ContinueWith(_ => { }, TaskScheduler.Default);
 			}
 		}
 	}
 
-	private async Task Answer(PairingAttempt attempt)
+	// Meets the PC whose code the user typed, then pairs with it.
+	private async void Join_typed()
 	{
+		// Only one pairing at a time; a malformed code is rejected before anything is sent.
+		var code = PairingCode.Parse(m_typed.Text);
+		if (m_busy || code is null)
+			return;
+
+		if (code == m_code)
+		{
+			Explain("That is this PC's own code. Type it on the other PC instead.");
+			return;
+		}
+
+		// Stop waiting under this PC's code so only one pairing can be under way.
+		m_hosting?.Cancel();
 		Busy(true);
+		Status("Connecting to the other PC...", error: false);
 		try
 		{
-			await Settle(attempt, "the machine calling this one");
+			// Bound the wait so a mistyped code is reported rather than waiting until the relay gives up.
+			using var waiting = CancellationTokenSource.CreateLinkedTokenSource(m_closing.Token);
+			waiting.CancelAfter(TimeSpan.FromSeconds(30));
+			using var attempt = await PairingLink.JoinAsync(m_identity, m_relay, code, waiting.Token);
+			await Settle(attempt);
+		}
+		catch (Exception) when (m_closing.IsCancellationRequested)
+		{
+			return;
+		}
+		catch (Exception error)
+		{
+			var reason = error is OperationCanceledException or IOException
+				? "The other PC did not answer. Check the code, and that the Add a PC window is open on it."
+				: error.Message;
+			Explain($"Could not pair.\n\n{reason}");
 		}
 		finally
 		{
 			Busy(false);
 		}
+
+		// Go back to waiting under this PC's own code unless the pairing finished the window.
+		if (Added is null && !m_closing.IsCancellationRequested)
+			_ = Host_code();
 	}
 
 	// Puts the code in front of the person and tells the other machine what they said.
-	private async Task Settle(PairingAttempt attempt, string other)
+	private async Task Settle(PairingAttempt attempt)
 	{
 		// Two machines that cannot be told apart have nothing for a code to distinguish, and the ceremony has
 		// already settled itself by this point.
@@ -229,8 +188,8 @@ internal sealed class AddMachineForm : Form
 
 		var answer = MessageBox.Show(
 			this,
-			$"Does {other} show this same number?\n\n{attempt.Code}",
-			"Add a machine",
+			$"Does the other PC show this same number?\n\n{attempt.Code}",
+			"Add a PC",
 			MessageBoxButtons.YesNo,
 			MessageBoxIcon.Question);
 
@@ -244,15 +203,16 @@ internal sealed class AddMachineForm : Form
 		}
 
 		Explain(answer == DialogResult.Yes
-			? "The other machine did not agree, so nothing was added."
+			? "The other PC did not agree, so nothing was added."
 			: "Nothing was added.");
 	}
 
 	// Pairing takes both machines' full attention, so nothing else may be started while one is under way.
 	private void Busy(bool busy)
 	{
+		// The typed code is locked while it is in use.
 		m_busy = busy;
-		m_found.Enabled = !busy;
+		m_typed.Enabled = !busy;
 		m_pair.Text = busy ? "Pairing..." : "Pair PCs";
 		UseWaitCursor = busy;
 		Enable_pairing();
@@ -260,32 +220,38 @@ internal sealed class AddMachineForm : Form
 
 	private void Enable_pairing()
 	{
-		m_pair.Enabled = !m_busy && m_found.SelectedIndex >= 0;
+		// Only a complete, well-formed code can be used.
+		m_pair.Enabled = !m_busy && PairingCode.Parse(m_typed.Text) is not null;
+	}
+
+	private void Status(string message, bool error)
+	{
+		// Errors are coloured so a relay that cannot be reached is not mistaken for ordinary waiting.
+		m_status.Text = message;
+		m_status.ForeColor = error ? DialogVisuals.BodyText : DialogVisuals.MutedText;
+		m_status.BackColor = error ? DialogVisuals.Error : BackColor;
 	}
 
 	private void Explain(string message)
 	{
-		MessageBox.Show(this, message, "Add a machine", MessageBoxButtons.OK, MessageBoxIcon.Information);
+		// A modal note, because each of these needs the person's attention before they try again.
+		MessageBox.Show(this, message, "Add a PC", MessageBoxButtons.OK, MessageBoxIcon.Information);
 	}
 
 	protected override void OnFormClosed(FormClosedEventArgs e)
 	{
-		// Closing the window is what stops this machine announcing itself and accepting calls, so both must
-		// actually stop.
-		m_refresh.Stop();
+		// Closing the window is what stops this PC waiting at the relay, so the wait must actually stop.
 		m_closing.Cancel();
-		m_listener?.Stop();
 		base.OnFormClosed(e);
 	}
 
 	protected override void Dispose(bool disposing)
 	{
+		// Release the cancellation sources once nothing can be waiting on them.
 		if (disposing)
 		{
-			m_refresh.Dispose();
+			m_hosting?.Dispose();
 			m_closing.Dispose();
-			m_channel?.Dispose();
-			m_listener?.Dispose();
 		}
 
 		base.Dispose(disposing);

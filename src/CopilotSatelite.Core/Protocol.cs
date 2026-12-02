@@ -101,7 +101,7 @@ public sealed class ProtocolException(string message) : Exception(message);
 public static class Protocol
 {
 	// Bumped only for a wire-incompatible change. A peer announcing a different version is refused, not guessed at.
-	public const int Version = 3;
+	public const int Version = 4;
 
 	// Ten MiB of decoded image data expands by one third in JSON base64. The remaining space covers prompt and
 	// envelope metadata while retaining a hard storage bound for an authenticated peer.
@@ -111,6 +111,10 @@ public static class Protocol
 	// Where a machine listens for its paired machines. Announcements carry the port so this is only the default
 	// a machine offers, not something the other end assumes.
 	public const int PeerPort = 47611;
+
+	// The relay that joins machines on different networks, and pairs machines by session code. It carries only the
+	// machines' own end-to-end TLS, so it needs no trust beyond being available.
+	public static Uri Relay { get; } = new("wss://satelite-relay.delightfulpebble-17114254.australiaeast.azurecontainerapps.io/");
 
 	public static JsonSerializerOptions Json { get; } = new()
 	{

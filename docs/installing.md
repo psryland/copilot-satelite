@@ -92,6 +92,23 @@ separately only when you intend to require pairing again.
 The MSI is not signed. Windows therefore reports an unknown publisher. Code signing requires a
 trusted signing certificate; it cannot be solved by installer metadata.
 
+## Pairing two machines
+
+Pairing is done once, by a person at each machine, or one person moving between them.
+
+1. On both machines right-click the tray icon and choose **Add a machine…**. Each window shows a
+   session code such as `K7PM-2XQA`.
+2. Type the code shown on one machine into the other machine's window and choose **Pair PCs**.
+   Case, spaces and dashes do not matter.
+3. Both machines show a six-digit number. Choose **Yes** on each only if the numbers match.
+
+The machines meet through the relay for this, so they do not need to be on the same network. The
+code only tells the relay which two connections to join; the six-digit numbers are what prove each
+machine is talking to the other and not to something in between.
+
+Pairing again with a machine that was paired by an earlier version is required after upgrading to
+0.7, because the older pairing records do not contain a relay address.
+
 ## Sharing a session
 
 A Copilot session connects to the application by itself, as soon as it starts, provided the
@@ -166,27 +183,30 @@ left alone.
 ## Requirements
 
 - Windows, 64-bit. The package is self-contained, so no .NET installation is needed.
-- Both machines on the same network, able to reach each other on TCP port **47611** and to see
-  each other's multicast on **239.7.61.12:47612**.
+- Outbound HTTPS (port 443) to the relay, for pairing and for machines on different networks.
+- Optional, for a faster direct link when both machines are on one network: TCP port **47611**
+  reachable between them.
 - The Copilot desktop application, for the sessions the bridge connects.
 - Node.js, for the session extension. The extension has no third-party dependencies, so there is
   nothing to install for it.
 
 ## When something does not work
 
-**The other machine never appears when adding one.** Discovery is multicast, which many networks
-drop between wireless clients and does not cross subnets at all. Check both machines are on the
-same network — a guest network, a VPN, or "client isolation" on a wireless access point will each
-prevent it. Both applications must be running and showing the add-a-machine window.
+**Pairing never starts.** Both applications must be running and showing the add-a-machine window,
+and the code must be typed into the *other* machine's window. A code is only valid while the window
+that shows it is open. Both machines need outbound HTTPS to the relay; a proxy or firewall that
+blocks WebSockets will prevent it.
 
-**They find each other but will not pair.** The two machines must show the same words. If they do
-not, something answered that should not have, and you should not continue.
+**The six-digit numbers differ.** Something other than the two machines took part, and you should
+not continue. Choose **No** and try again with a fresh code.
 
-**Paired, but nothing connects.** Only the machine with the lower identifier dials; the other
-waits. If the waiting machine cannot be reached on port 47611 the pair never meets. Windows
-Firewall prompts for permission the first time the application listens — if that prompt was
-dismissed, allow `CopilotSatelite.exe` for private networks in **Windows Defender Firewall >
-Allow an app**.
+**Paired, but nothing connects.** On one network the lower identifier dials the other on port
+47611; Windows Firewall prompts for permission the first time the application listens — if that
+prompt was dismissed, allow `CopilotSatelite.exe` for private networks in **Windows Defender
+Firewall > Allow an app**. Across networks the machines meet through the relay, but only while
+something is shared, bound, or was asked for in the last two minutes, so an idle pair shows as not
+connected. The first relayed connection after a quiet period can take several seconds while the
+relay starts.
 
 **Nothing is listening on 47611.** That is correct until at least one machine is paired. An
 application that has never paired is not reachable at all.

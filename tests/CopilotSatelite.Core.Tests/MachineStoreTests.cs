@@ -131,6 +131,6 @@ public class MachineStoreTests : IDisposable
 
 	private static PairedPeer Peer(string name)
 	{
-		return new PairedPeer(Ids.New(), Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name))), name);
+		return new PairedPeer(Ids.New(), Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name))), name, new string('f', 64));
 	}
 }

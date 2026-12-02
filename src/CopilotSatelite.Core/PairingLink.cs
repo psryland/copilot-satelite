@@ -1,11 +1,10 @@
 using System.Net.Security;
-using System.Net.Sockets;
 
 namespace CopilotSatelite.Core;
 
 // A pairing that has got as far as a code on the screen. Holding one open keeps the connection open, so it is
 // disposed whether or not the two people go on to agree.
-public sealed class PairingAttempt(PairingConversation conversation, Stream stream, TcpClient connection) : IDisposable
+public sealed class PairingAttempt(PairingConversation conversation, Stream stream) : IDisposable
 {
 	// The number both people compare. Reading it is only meaningful once the introduction has happened, which
 	// is why an attempt is only handed out after that point.
@@ -19,65 +18,86 @@ public sealed class PairingAttempt(PairingConversation conversation, Stream stre
 	// Tells the other machine what this person decided and reports what the pair settled on.
 	public Task<EPairingState> SettleAsync(bool accepted, CancellationToken cancel)
 	{
+		// The conversation owns the exchange of rulings.
 		return conversation.SettleAsync(accepted, cancel);
 	}
 
 	public void Dispose()
 	{
+		// The TLS stream owns the transport beneath it, so disposing it closes the whole connection.
 		stream.Dispose();
-		connection.Dispose();
 	}
 }
 
 // Opens the connection a pairing ceremony runs over. Both directions are here together so the two ends cannot
 // drift into using different rules for what may be accepted while pairing.
+//
+// Pairing always goes through the relay, keyed by a session code that one machine shows and the other's user types.
+// The code only brings the two connections together; the six-digit comparison inside the TLS is what proves the two
+// machines are talking to each other and not to the relay or anyone else.
 public static class PairingLink
 {
-	// Calls a machine the user picked out of the add-a-machine window.
-	public static async Task<PairingAttempt> DialAsync(MachineIdentity self, string host, int port, CancellationToken cancel)
-	{
-		var connection = new TcpClient();
-		try
-		{
-			await connection.ConnectAsync(host, port, cancel).ConfigureAwait(false);
-			var observed = "";
-			var stream = new SslStream(connection.GetStream(), leaveInnerStreamOpen: false);
-			await stream.AuthenticateAsClientAsync(
-				PeerTls.Introducing(self.Certificate, host, seen => observed = seen), cancel).ConfigureAwait(false);
+	// The TLS server name used over a relay pipe. It only affects the handshake's server name indication, because
+	// the peer's certificate is judged by the people comparing codes, not by its name.
+	private const string PipeHost = "copilot-satelite";
 
-			return await StartAsync(self, observed, stream, connection, cancel).ConfigureAwait(false);
-		}
-		catch (Exception)
-		{
-			connection.Dispose();
-			throw;
-		}
+	// Waits at the relay for the machine whose user types this code, then starts the ceremony with it.
+	public static async Task<PairingAttempt> HostAsync(MachineIdentity self, Uri relay, string code, CancellationToken cancel)
+	{
+		// The machine showing the code takes the TLS server role so the two ends never both try to be servers.
+		var pipe = await RelayLink.ConnectAsync(relay, PairingCode.PipeKey(code), cancel).ConfigureAwait(false);
+		return await AnswerAsync(self, pipe, cancel).ConfigureAwait(false);
 	}
 
-	// Takes the call from a machine whose user picked this one. The listener belongs to the caller because it
-	// must stop listening when the add-a-machine window closes.
-	public static async Task<PairingAttempt> AnswerAsync(TcpListener listener, MachineIdentity self, CancellationToken cancel)
+	// Meets the machine showing this code at the relay, then starts the ceremony with it.
+	public static async Task<PairingAttempt> JoinAsync(MachineIdentity self, Uri relay, string code, CancellationToken cancel)
 	{
-		var connection = await listener.AcceptTcpClientAsync(cancel).ConfigureAwait(false);
+		// The machine typing the code takes the TLS client role.
+		var pipe = await RelayLink.ConnectAsync(relay, PairingCode.PipeKey(code), cancel).ConfigureAwait(false);
+		return await DialAsync(self, pipe, cancel).ConfigureAwait(false);
+	}
+
+	// Runs the client end of the pairing handshake over a transport the caller opened. Takes ownership of it.
+	public static async Task<PairingAttempt> DialAsync(MachineIdentity self, Stream transport, CancellationToken cancel)
+	{
+		// Record whatever certificate the other end presents; the people comparing codes decide whether to trust it.
+		var observed = "";
+		var stream = new SslStream(transport, leaveInnerStreamOpen: false);
 		try
 		{
-			var observed = "";
-			var stream = new SslStream(connection.GetStream(), leaveInnerStreamOpen: false);
-			await stream.AuthenticateAsServerAsync(
-				PeerTls.Introducing(self.Certificate, seen => observed = seen), cancel).ConfigureAwait(false);
-
-			return await StartAsync(self, observed, stream, connection, cancel).ConfigureAwait(false);
+			await stream.AuthenticateAsClientAsync(PeerTls.Introducing(self.Certificate, PipeHost, seen => observed = seen), cancel).ConfigureAwait(false);
 		}
 		catch (Exception)
 		{
-			connection.Dispose();
+			stream.Dispose();
 			throw;
 		}
+
+		return await StartAsync(self, observed, stream, cancel).ConfigureAwait(false);
+	}
+
+	// Runs the server end of the pairing handshake over a transport the caller opened. Takes ownership of it.
+	public static async Task<PairingAttempt> AnswerAsync(MachineIdentity self, Stream transport, CancellationToken cancel)
+	{
+		// Record whatever certificate the other end presents; the people comparing codes decide whether to trust it.
+		var observed = "";
+		var stream = new SslStream(transport, leaveInnerStreamOpen: false);
+		try
+		{
+			await stream.AuthenticateAsServerAsync(PeerTls.Introducing(self.Certificate, seen => observed = seen), cancel).ConfigureAwait(false);
+		}
+		catch (Exception)
+		{
+			stream.Dispose();
+			throw;
+		}
+
+		return await StartAsync(self, observed, stream, cancel).ConfigureAwait(false);
 	}
 
 	// Runs the introduction over an authenticated connection, carrying across the fingerprint that the
 	// handshake actually saw rather than anything the peer went on to claim about itself.
-	private static async Task<PairingAttempt> StartAsync(MachineIdentity self, string observed, SslStream stream, TcpClient connection, CancellationToken cancel)
+	private static async Task<PairingAttempt> StartAsync(MachineIdentity self, string observed, SslStream stream, CancellationToken cancel)
 	{
 		try
 		{
@@ -90,7 +110,7 @@ public static class PairingLink
 			var ceremony = new PairingCeremony(self.DeviceId, self.DisplayName, self.Fingerprint);
 			var conversation = new PairingConversation(stream, ceremony);
 			await conversation.IntroduceAsync(observed, cancel).ConfigureAwait(false);
-			return new PairingAttempt(conversation, stream, connection);
+			return new PairingAttempt(conversation, stream);
 		}
 		catch (Exception)
 		{

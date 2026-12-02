@@ -52,7 +52,10 @@ public sealed class MachineStore{
 
 		try
 		{
-			return JsonSerializer.Deserialize<List<PairedPeer>>(File.ReadAllText(PeersPath), Protocol.Json) ?? [];
+			// Entries without a relay key were paired under an older protocol that this build no longer speaks, so
+			// they are dropped and those machines pair again.
+			var peers = JsonSerializer.Deserialize<List<PairedPeer>>(File.ReadAllText(PeersPath), Protocol.Json) ?? [];
+			return peers.Where(peer => Ids.IsHash(peer.RelayKey)).ToList();
 		}
 		catch (JsonException error)
 		{

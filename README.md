@@ -19,8 +19,14 @@ flowchart LR
     subgraph Desktop["Other PC (worker)"]
         T2["Satelite tray"] -- named pipe --> S2["Copilot session<br/>does the actual work"]
     end
-    T1 <-- "mutual TLS, TCP 47611" --> T2
+    T1 <-- "mutual TLS, direct TCP 47611 on one network" --> T2
+    T1 <-. "the same mutual TLS, through the relay (wss 443) across networks" .-> T2
 ```
+
+The PCs talk directly when one can reach the other on TCP 47611. When they are on different
+networks they meet through a small relay hosted in Azure. The relay only copies bytes between the
+two PCs: the PCs run the same pinned mutual TLS through it, so it sees only ciphertext and cannot
+read the traffic or pose as either PC.
 
 ## Quick start
 
@@ -29,8 +35,10 @@ flowchart LR
    installs per-user and needs no administrator rights or .NET installation.
 2. **Start the tray app on both PCs**, then start (or restart) the Copilot sessions you want to
    use. Sessions connect to the tray only when they start.
-3. **Pair the PCs once.** On both PCs right-click the tray icon, choose **Add a machine…**, pick
-   the other PC, and check that both PCs show the same words before confirming.
+3. **Pair the PCs once.** On both PCs right-click the tray icon and choose **Add a machine…**.
+   Each window shows a session code such as `K7PM-2XQA`. Type the code shown on one PC into the
+   other PC and choose **Pair PCs**. Both PCs then show a six-digit number; confirm only if the
+   numbers match. The PCs do not need to be on the same network.
 4. **Share a session on the worker PC.** Tray menu **Share a session…**, or ask that session to
    run `satelite_share`.
 5. **Connect from your PC.** Tray menu **Connect to a shared session…**, or in a session ask
@@ -63,8 +71,17 @@ answer them on a human's behalf.
 
 ## Security model
 
-- **Pairing** uses multicast discovery on the local network and a word-comparison ceremony. Each
-  PC pins the other's certificate fingerprint; afterwards all traffic is mutual TLS.
+- **Pairing** uses a session code to meet through the relay, then a six-digit comparison derived
+  from both certificates. A machine in the middle, including the relay, cannot make the two numbers
+  match. Each PC pins the other's certificate fingerprint; afterwards all traffic is mutual TLS. The
+  session code only routes the two connections; it is not a secret and grants nothing.
+- **All traffic is end-to-end encrypted.** Direct and relayed links run the same pinned mutual TLS
+  between the two PCs. The relay never holds a key. Each pair's relay address is derived from
+  secrets exchanged inside that TLS, so knowing a session code does not let anyone join the pair
+  later.
+- **The relay is used only on demand**: while a session is shared or bound, or for a short time
+  after a request. An idle PC holds no connection to it, and a direct link replaces a relayed one
+  whenever both PCs can reach each other.
 - **Nothing is shared by default.** A session is reachable from the other PC only after a human
   shares it, and the other PC can use it only after a human binds to it.
 - **Authority comes from the connection and recorded grants**, never from identifiers inside a
@@ -80,10 +97,10 @@ The rules and their rationale are in [`docs/bridge.md`](docs/bridge.md).
 
 - Windows 10/11, 64-bit, on both PCs.
 - The GitHub Copilot desktop app, and Node.js (used by Copilot to run the extension).
-- Both PCs on the same network and subnet: TCP **47611** reachable, multicast
-  **239.7.61.12:47612** allowed. Guest networks, VPNs, and Wi-Fi client isolation block discovery.
-- Windows Firewall must allow `CopilotSatelite.exe` on private networks; accept the prompt the
-  first time the tray listens.
+- Outbound HTTPS (port 443) to the relay, for pairing and for PCs on different networks.
+- Optional, for a faster direct link on one network: TCP **47611** reachable between the PCs, and
+  Windows Firewall allowing `CopilotSatelite.exe` on private networks (accept the prompt the first
+  time the tray listens).
 
 ## Limitations
 
@@ -92,7 +109,9 @@ The rules and their rationale are in [`docs/bridge.md`](docs/bridge.md).
 - The reply is returned when the remote task finishes; there are no progress chunks during long
   tasks yet.
 - The MSI is unsigned, so Windows reports an unknown publisher.
-- Pairing two PCs is the only topology; there is no relay across networks.
+- Pairing two PCs is the only topology.
+- The relay is a single small instance that scales to zero when unused, so the first relayed
+  connection after a quiet period can take a few seconds while it starts.
 
 ## Building from source
 
@@ -118,8 +137,10 @@ an upgrade, then tag `v<version>` and attach the MSI to a GitHub release.
 
 | Path | Contents |
 | --- | --- |
-| `src/CopilotSatelite.Core` | The bridge: protocol, grants, store, local endpoint, peer transport, discovery, and pairing |
+| `src/CopilotSatelite.Core` | The bridge: protocol, grants, store, local endpoint, peer transport, relay client, and pairing |
 | `src/CopilotSatelite.Tray` | The tray application that hosts the bridge |
+| `src/CopilotSatelite.Relay` | The relay server (ASP.NET Core) that joins two WebSockets with the same pipe key |
+| `infra/` | Azure Container App deployment for the relay (`main.bicep`, `deploy.ps1`) |
 | `src/extension` | The Copilot session extension, bundled with the application |
 | `tests/CopilotSatelite.Core.Tests` | Tests, including end-to-end runs over a real TLS connection |
 | `installer/` | WiX source for the per-user MSI |
@@ -134,10 +155,21 @@ an upgrade, then tag `v<version>` and attach the MSI to a GitHub release.
 | Feasibility on two machines | Done |
 | Durable, authenticated bridge with pinned mutual TLS | Done |
 | Session extension with reconnection | Done |
-| Discovery, pairing, and tray management | Done |
+| Pairing by session code, and tray management | Done |
+| Cross-network relay with end-to-end TLS | Done |
 | Per-user MSI install, upgrade, repair, and removal | Done |
 | Sharing and binding with human confirmation | Done |
 | Remote model mode (prompts routed to the shared session) | Experimental |
 
-The tests run over loopback. Real LAN transport, one-way packet loss, and multicast between two
-machines are verified manually on two PCs, not by the automated suite.
+The tests run over loopback, including against a local instance of the relay. Real LAN transport,
+one-way packet loss, and the hosted relay between two machines are verified manually on two PCs,
+not by the automated suite.
+
+## Hosting the relay
+
+The released application uses the relay at `Protocol.Relay` in
+`src/CopilotSatelite.Core/Protocol.cs`. To host your own, the
+[Relay image](.github/workflows/relay-image.yml) workflow publishes
+`ghcr.io/psryland/copilot-satelite-relay` (the package must be public), and
+`infra/deploy.ps1 -Subscription <name or id>` deploys it as an Azure Container App and prints the
+URL to put in `Protocol.Relay`.

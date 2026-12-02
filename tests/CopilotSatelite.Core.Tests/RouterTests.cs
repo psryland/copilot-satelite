@@ -40,10 +40,10 @@ public sealed class RouterTests : IDisposable
 	private async Task<(PeerLink desktop, PeerLink laptop)> ConnectedPair()
 	{
 		var desktop_trust = new PeerTrust();
-		desktop_trust.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(m_laptop_identity), "Laptop"));
+		desktop_trust.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(m_laptop_identity), "Laptop", new string('f', 64)));
 
 		var laptop_trust = new PeerTrust();
-		laptop_trust.Pair(new PairedPeer("desktop", PeerTrust.Fingerprint(m_desktop_identity), "Desktop"));
+		laptop_trust.Pair(new PairedPeer("desktop", PeerTrust.Fingerprint(m_desktop_identity), "Desktop", new string('f', 64)));
 
 		using var listener = new PeerListener(new IPEndPoint(IPAddress.Loopback, 0));
 		listener.Start();
@@ -115,8 +115,8 @@ public sealed class RouterTests : IDisposable
 		var laptop = new PeerRouter(laptop_store, laptop_grants, "laptop");
 		var (desktop_link, laptop_link) = await ConnectedPair();
 
-		var desktop_serving = desktop.ServeAsync(desktop_link, we_dialled: false, (_, _) => Task.CompletedTask, m_cancel.Token);
-		var laptop_serving = laptop.ServeAsync(laptop_link, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var desktop_serving = desktop.ServeAsync(desktop_link, ELinkRoute.Answered, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var laptop_serving = laptop.ServeAsync(laptop_link, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await WaitUntilAsync(() => desktop.Connected && laptop.Connected);
 		return (desktop_store, laptop_store, desktop, laptop, desktop_serving, laptop_serving);
 	}
@@ -124,16 +124,90 @@ public sealed class RouterTests : IDisposable
 	// Both machines evaluate the same rule from the same two identifiers, so they must agree on which of two
 	// simultaneous links survives. If they disagreed they would discard both and be left with no peer at all.
 	[Theory]
-	[InlineData(true)]
-	[InlineData(false)]
-	public void Both_machines_choose_the_same_link_of_a_simultaneous_pair(bool lower_dialled)
+	[InlineData(ELinkRoute.Dialled, ELinkRoute.Answered)]
+	[InlineData(ELinkRoute.Answered, ELinkRoute.Dialled)]
+	[InlineData(ELinkRoute.Relayed, ELinkRoute.Relayed)]
+	public void Both_machines_rank_one_link_the_same(ELinkRoute lower_sees, ELinkRoute upper_sees)
 	{
-		// One link, seen from each end: the side that dialled sees we_dialled, the other does not.
-		var lower_keeps = PeerRouter.Prefers("aaa-device", "zzz-device", lower_dialled);
-		var upper_keeps = PeerRouter.Prefers("zzz-device", "aaa-device", !lower_dialled);
+		// One link, seen from each end: a direct link is Dialled at one end and Answered at the other.
+		Assert.Equal(PeerRouter.Rank("aaa-device", "zzz-device", lower_sees), PeerRouter.Rank("zzz-device", "aaa-device", upper_sees));
+	}
 
-		Assert.Equal(lower_keeps, upper_keeps);
-		Assert.Equal(lower_dialled, lower_keeps);
+	// The relay sits between the two direct links, so it replaces only the direct link neither machine prefers and
+	// gives way to the one they do. That is what lets two machines on one network move off the relay.
+	[Fact]
+	public void The_relay_ranks_between_the_preferred_and_unpreferred_direct_links()
+	{
+		var preferred = PeerRouter.Rank("aaa-device", "zzz-device", ELinkRoute.Dialled);
+		var relayed = PeerRouter.Rank("aaa-device", "zzz-device", ELinkRoute.Relayed);
+		var unpreferred = PeerRouter.Rank("aaa-device", "zzz-device", ELinkRoute.Answered);
+
+		Assert.True(preferred > relayed);
+		Assert.True(relayed > unpreferred);
+	}
+
+	// A request made before any link exists asks for one and is served once it arrives, rather than failing.
+	[Fact]
+	public async Task A_request_without_a_link_asks_for_one_and_waits_for_it()
+	{
+		using var desktop_store = NewStore();
+		using var laptop_store = NewStore();
+		using var desktop = new PeerRouter(desktop_store, new GrantBook(), "desktop");
+		using var laptop = new PeerRouter(laptop_store, new GrantBook(), "laptop");
+		var wanted = 0;
+		laptop.LinkWanted += () => Interlocked.Increment(ref wanted);
+
+		var offering = laptop.OffersAsync(m_cancel.Token);
+		Assert.Equal(1, wanted);
+		Assert.False(offering.IsCompleted);
+
+		var (desktop_link, laptop_link) = await ConnectedPair();
+		var desktop_serving = desktop.ServeAsync(desktop_link, ELinkRoute.Relayed, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var laptop_serving = laptop.ServeAsync(laptop_link, ELinkRoute.Relayed, (_, _) => Task.CompletedTask, m_cancel.Token);
+
+		Assert.Empty(await offering);
+		Assert.False(laptop.ConnectedDirectly);
+
+		desktop.Drop("laptop");
+		laptop.Drop("desktop");
+		await Task.WhenAll(desktop_serving, laptop_serving);
+	}
+
+	// A request cannot wait forever for a machine that never appears; it reports the machine as unreachable.
+	[Fact]
+	public async Task A_request_reports_the_peer_unreachable_when_no_link_arrives_in_time()
+	{
+		using var store = NewStore();
+		using var router = new PeerRouter(store, new GrantBook(), "laptop", link_patience: TimeSpan.FromMilliseconds(100));
+
+		await Assert.ThrowsAsync<ProtocolException>(() => router.OffersAsync(m_cancel.Token));
+	}
+
+	// Two machines that met through the relay and then find each other directly move to the direct link.
+	[Fact]
+	public async Task The_preferred_direct_link_displaces_a_relayed_one()
+	{
+		using var store = NewStore();
+		var (grants, _, binding_id) = SharedBinding();
+		using var router = new PeerRouter(store, grants, "desktop");
+
+		var (relayed, relayed_far) = await ConnectedPair();
+		using var _ = relayed_far;
+		var relayed_serving = router.ServeAsync(relayed, ELinkRoute.Relayed, (_, _) => Task.CompletedTask, m_cancel.Token);
+		await AnswerResumeAsync(relayed_far, binding_id);
+		await WaitUntilAsync(() => router.Connected);
+		Assert.False(router.ConnectedDirectly);
+
+		var (direct, direct_far) = await ConnectedPair();
+		using var __ = direct_far;
+		var direct_serving = router.ServeAsync(direct, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
+		await AnswerResumeAsync(direct_far, binding_id);
+
+		await relayed_serving;
+		Assert.True(router.ConnectedDirectly);
+
+		direct_far.Dispose();
+		await direct_serving;
 	}
 
 	[Fact]
@@ -157,7 +231,7 @@ public sealed class RouterTests : IDisposable
 		using var router = new PeerRouter(store, grants, "desktop", TimeSpan.FromMilliseconds(100));
 		var (link, far) = await ConnectedPair();
 		using var _ = far;
-		var serving = router.ServeAsync(link, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var serving = router.ServeAsync(link, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await AnswerResumeAsync(far, binding_id);
 		await WaitUntilAsync(() => router.Connected);
 
@@ -180,7 +254,7 @@ public sealed class RouterTests : IDisposable
 		using var router = new PeerRouter(store, grants, "desktop", TimeSpan.FromMilliseconds(100));
 		var (link, far) = await ConnectedPair();
 		using var _ = far;
-		var serving = router.ServeAsync(link, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var serving = router.ServeAsync(link, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await AnswerResumeAsync(far, binding_id);
 
 		// Receiving without acknowledging must bound replay just as it bounds a live send.
@@ -246,8 +320,8 @@ public sealed class RouterTests : IDisposable
 		using var desktop = new PeerRouter(desktop_store, desktop_grants, "desktop");
 		using var laptop = new PeerRouter(laptop_store, laptop_grants, "laptop");
 		var (desktop_link, laptop_link) = await ConnectedPair();
-		var desktop_serving = desktop.ServeAsync(desktop_link, we_dialled: false, (_, _) => Task.CompletedTask, m_cancel.Token);
-		var laptop_serving = laptop.ServeAsync(laptop_link, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var desktop_serving = desktop.ServeAsync(desktop_link, ELinkRoute.Answered, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var laptop_serving = laptop.ServeAsync(laptop_link, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await WaitUntilAsync(() => desktop.Connected && laptop.Connected);
 
 		var record = laptop_grants.Find(binding.BindingId)!;
@@ -299,7 +373,7 @@ public sealed class RouterTests : IDisposable
 		var (desktop_link, laptop_link) = await ConnectedPair();
 		using var _ = laptop_link;
 
-		var serving = router.ServeAsync(desktop_link, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var serving = router.ServeAsync(desktop_link, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await AnswerResumeAsync(laptop_link, binding_id);
 
 		var arrived = await ReceiveAndAcknowledgeAsync(laptop_link);
@@ -322,7 +396,7 @@ public sealed class RouterTests : IDisposable
 		var (desktop_link, laptop_link) = await ConnectedPair();
 		using var _ = laptop_link;
 
-		var serving = router.ServeAsync(desktop_link, we_dialled: true, (message, _) => { accepted.Add(message); return Task.CompletedTask; }, m_cancel.Token);
+		var serving = router.ServeAsync(desktop_link, ELinkRoute.Dialled, (message, _) => { accepted.Add(message); return Task.CompletedTask; }, m_cancel.Token);
 		await AnswerResumeAsync(laptop_link, binding_id);
 
 		var inbound = Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id, sequence: 0);
@@ -348,13 +422,13 @@ public sealed class RouterTests : IDisposable
 
 		var (kept, kept_far) = await ConnectedPair();
 		using var _ = kept_far;
-		var keeping = router.ServeAsync(kept, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var keeping = router.ServeAsync(kept, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await AnswerResumeAsync(kept_far, binding_id);
 		await WaitUntilAsync(() => router.Connected);
 
 		var (loser, loser_far) = await ConnectedPair();
 		using var __ = loser_far;
-		var losing = router.ServeAsync(loser, we_dialled: false, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var losing = router.ServeAsync(loser, ELinkRoute.Answered, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await AnswerResumeAsync(loser_far, binding_id);
 		await losing;
 
@@ -380,13 +454,13 @@ public sealed class RouterTests : IDisposable
 
 		var (first, first_far) = await ConnectedPair();
 		using var _ = first_far;
-		var first_serving = router.ServeAsync(first, we_dialled: false, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var first_serving = router.ServeAsync(first, ELinkRoute.Answered, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await AnswerResumeAsync(first_far, binding_id);
 		await WaitUntilAsync(() => router.Connected);
 
 		var (second, second_far) = await ConnectedPair();
 		using var __ = second_far;
-		var second_serving = router.ServeAsync(second, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var second_serving = router.ServeAsync(second, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await AnswerResumeAsync(second_far, binding_id);
 
 		// The displaced link's own loop ends quietly rather than reporting the disposal as a fault.
@@ -412,7 +486,7 @@ public sealed class RouterTests : IDisposable
 		using var router = new PeerRouter(store, grants, "desktop");
 
 		var (link, far) = await ConnectedPair();
-		var serving = router.ServeAsync(link, we_dialled: true, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var serving = router.ServeAsync(link, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await AnswerResumeAsync(far, binding_id);
 		await WaitUntilAsync(() => router.Connected);
 		Assert.Equal("laptop", router.DeviceId);

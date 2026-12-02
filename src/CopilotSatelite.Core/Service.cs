@@ -21,12 +21,19 @@ public sealed class BridgeService : IDisposable
 	private readonly BridgeHost m_host;
 	private readonly LocalEndpoint m_endpoint;
 	private readonly INetwork m_network;
+	private readonly Uri m_relay;
+	private readonly TimeProvider m_time;
 	private readonly Dictionary<string, EPeerPresence> m_presence = [];
 	private readonly Lock m_lock = new();
 	private List<PairedPeer> m_peers;
 	private CancellationTokenSource? m_dialling;
+	private DateTimeOffset m_wanted_until;
 
-	public BridgeService(MachineIdentity identity, Store store, IEnumerable<PairedPeer> peers, string pipe_name, int port = Protocol.PeerPort, INetwork? network = null)
+	// How long a request for the paired machine keeps the relay in use after it is made, so the follow-up a user
+	// makes straight after browsing offers does not have to wait for the relay again.
+	public static readonly TimeSpan WantedFor = TimeSpan.FromMinutes(2);
+
+	public BridgeService(MachineIdentity identity, Store store, IEnumerable<PairedPeer> peers, string pipe_name, int port = Protocol.PeerPort, INetwork? network = null, Uri? relay = null, TimeProvider? time = null)
 	{
 		ArgumentNullException.ThrowIfNull(identity);
 		ArgumentNullException.ThrowIfNull(store);
@@ -36,6 +43,8 @@ public sealed class BridgeService : IDisposable
 		m_store = store;
 		m_grants = new GrantBook(store);
 		m_network = network ?? new SystemNetwork();
+		m_relay = relay ?? Protocol.Relay;
+		m_time = time ?? TimeProvider.System;
 		m_peers = [.. peers];
 		m_router = new PeerRouter(store, m_grants, identity.DeviceId);
 		m_host = new BridgeHost(store, m_grants, m_router);
@@ -47,6 +56,7 @@ public sealed class BridgeService : IDisposable
 			m_trust.Pair(peer);
 
 		m_host.SessionsChanged += () => SessionsChanged?.Invoke();
+		m_router.LinkWanted += Want;
 	}
 
 	public int Port { get; private set; }
@@ -179,14 +189,15 @@ public sealed class BridgeService : IDisposable
 		SessionsChanged?.Invoke();
 	}
 
-	// Runs until cancelled. The three loops are independent: a machine that cannot be reached must not stop
-	// local sessions being served, and a session that misbehaves must not cost the machine its peer link.
+	// Runs until cancelled. The loops are independent: a machine that cannot be reached must not stop local
+	// sessions being served, and a session that misbehaves must not cost the machine its peer link.
 	public async Task RunAsync(CancellationToken cancel)
 	{
 		var serving = ServeLocalAsync(cancel);
 		var listening = ListenAsync(cancel);
 		var dialling = DialAsync(cancel);
-		await Task.WhenAll(serving, listening, dialling).ConfigureAwait(false);
+		var relaying = RelayAsync(cancel);
+		await Task.WhenAll(serving, listening, dialling, relaying).ConfigureAwait(false);
 	}
 
 	// Accepts session connections forever. Each is served on its own task, because a session stays connected for
@@ -264,7 +275,7 @@ public sealed class BridgeService : IDisposable
 		try
 		{
 			var link = await PeerLink.AcceptAsync(transport, m_identity.Certificate, m_trust, cancel).ConfigureAwait(false);
-			await CarryAsync(link, we_dialled: false, cancel).ConfigureAwait(false);
+			await CarryAsync(link, ELinkRoute.Answered, cancel).ConfigureAwait(false);
 		}
 		catch (Exception) when (!cancel.IsCancellationRequested)
 		{
@@ -301,17 +312,18 @@ public sealed class BridgeService : IDisposable
 		// than an arbitrary one so both machines make the same choice and do not sit waiting for each other.
 		// The others are not unreachable: any paired machine may still call this one and be answered.
 		var peer = Paired().OrderBy(p => p.DeviceId, StringComparer.Ordinal).FirstOrDefault();
-		if (peer is null || m_router.Connected)
+		if (peer is null || m_router.ConnectedDirectly)
 			return;
 
 		// Reaching waits for a machine that is merely switched off, which is the normal state of a laptop, and
-		// gives up only if the machine that answers proves to hold a different key.
+		// gives up only if the machine that answers proves to hold a different key. A relayed link does not stop
+		// this, so two machines that meet through the relay move to a direct link when one becomes possible.
 		var reach = new PeerReach(m_network);
 		var transport = await reach.ConnectAsync(new PeerAddress(peer.DeviceId, peer.DisplayName, DialPort), cancel).ConfigureAwait(false);
 		try
 		{
 			var link = await PeerLink.ConnectAsync(transport, m_identity.Certificate, m_trust, peer.DisplayName, cancel).ConfigureAwait(false);
-			await CarryAsync(link, we_dialled: true, cancel).ConfigureAwait(false);
+			await CarryAsync(link, ELinkRoute.Dialled, cancel).ConfigureAwait(false);
 		}
 		catch (Exception)
 		{
@@ -320,15 +332,95 @@ public sealed class BridgeService : IDisposable
 		}
 	}
 
+	// Meets the paired machine through the relay while there is a reason to. Machines on different networks cannot
+	// reach each other's ports, so this is how they connect. It runs only on demand, so an idle machine holds no
+	// connection to the relay. Direct links still win when both exist, see PeerRouter.Rank.
+	private async Task RelayAsync(CancellationToken cancel)
+	{
+		while (!cancel.IsCancellationRequested)
+		{
+			// Check about once a second for a reason to use the relay.
+			var peer = Paired().OrderBy(p => p.DeviceId, StringComparer.Ordinal).FirstOrDefault();
+			if (peer is null || m_router.Connected || !RelayWanted())
+			{
+				await Task.Delay(TimeSpan.FromSeconds(1), m_time, cancel).ConfigureAwait(false);
+				continue;
+			}
+
+			try
+			{
+				await RelayOnceAsync(peer, cancel).ConfigureAwait(false);
+			}
+			catch (Exception) when (!cancel.IsCancellationRequested)
+			{
+				// The relay may be unreachable, or the other machine did not arrive in time. Pause so a relay
+				// that is down is not hammered, then look again.
+				await Task.Delay(TimeSpan.FromSeconds(5), m_time, cancel).ConfigureAwait(false);
+			}
+		}
+	}
+
+	private async Task RelayOnceAsync(PairedPeer peer, CancellationToken cancel)
+	{
+		// Wait a bounded time for the other machine, so a change of plan, such as a direct link appearing, is noticed.
+		Stream pipe;
+		using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+		{
+			waiting.CancelAfter(TimeSpan.FromSeconds(60));
+			pipe = await RelayLink.ConnectAsync(m_relay, peer.RelayKey, waiting.Token).ConfigureAwait(false);
+		}
+
+		// Run the same pinned mutual TLS as a direct link, so the relay carries only ciphertext. The lower device id
+		// takes the client role so the two ends never both try to be the server.
+		try
+		{
+			var we_are_lower = string.CompareOrdinal(m_identity.DeviceId, peer.DeviceId) < 0;
+			var link = we_are_lower
+				? await PeerLink.ConnectAsync(pipe, m_identity.Certificate, m_trust, peer.DisplayName, cancel).ConfigureAwait(false)
+				: await PeerLink.AcceptAsync(pipe, m_identity.Certificate, m_trust, cancel).ConfigureAwait(false);
+
+			await CarryAsync(link, ELinkRoute.Relayed, cancel).ConfigureAwait(false);
+		}
+		catch (Exception)
+		{
+			await pipe.DisposeAsync().ConfigureAwait(false);
+			throw;
+		}
+	}
+
+	// Whether there is a reason to meet the paired machine through the relay: something is offered to it, a
+	// connection through it is in use, or a request for it was made recently.
+	private bool RelayWanted()
+	{
+		// Shares and active bindings need the link to deliver work; a recent request needs it to be answered.
+		if (m_grants.Shares.Count != 0 || m_grants.Bindings.Any(x => x.State == EBindingState.Active))
+			return true;
+
+		lock (m_lock)
+		{
+			return m_time.GetUtcNow() < m_wanted_until;
+		}
+	}
+
+	// Notes that a request needs the paired machine, which brings the relay into use for a while.
+	private void Want()
+	{
+		// Extend rather than replace, so the window always runs from the latest request.
+		lock (m_lock)
+		{
+			m_wanted_until = m_time.GetUtcNow() + WantedFor;
+		}
+	}
+
 	// Carries one link for as long as it lasts, and tells the tray when it starts and stops. Presence is recorded
 	// around the link rather than from the router so a machine is reported absent the moment its link ends.
-	private async Task CarryAsync(PeerLink link, bool we_dialled, CancellationToken cancel)
+	private async Task CarryAsync(PeerLink link, ELinkRoute route, CancellationToken cancel)
 	{
 		var device_id = link.Peer.DeviceId;
 		Note(device_id, EPeerPresence.Connected);
 		try
 		{
-			await m_router.ServeAsync(link, we_dialled, m_host.AcceptFromPeerAsync, cancel).ConfigureAwait(false);
+			await m_router.ServeAsync(link, route, m_host.AcceptFromPeerAsync, cancel).ConfigureAwait(false);
 		}
 		finally
 		{

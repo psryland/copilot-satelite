@@ -43,10 +43,10 @@ public sealed class BridgeTests : IDisposable
 	private async Task<(PeerLink desktop, PeerLink laptop)> ConnectedPair()
 	{
 		var desktop_trust = new PeerTrust();
-		desktop_trust.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(m_laptop_identity), "Laptop"));
+		desktop_trust.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(m_laptop_identity), "Laptop", new string('f', 64)));
 
 		var laptop_trust = new PeerTrust();
-		laptop_trust.Pair(new PairedPeer("desktop", PeerTrust.Fingerprint(m_desktop_identity), "Desktop"));
+		laptop_trust.Pair(new PairedPeer("desktop", PeerTrust.Fingerprint(m_desktop_identity), "Desktop", new string('f', 64)));
 
 		using var listener = new PeerListener(new IPEndPoint(IPAddress.Loopback, 0));
 		listener.Start();

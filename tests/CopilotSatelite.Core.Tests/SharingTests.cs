@@ -21,7 +21,7 @@ public sealed class SharingTests : IDisposable
 	public SharingTests()
 	{
 		var laptop = new MachineIdentity("laptop", "127.0.0.1", DeviceIdentity.Create("laptop"));
-		m_laptop = new PairedPeer(laptop.DeviceId, laptop.Fingerprint, laptop.DisplayName);
+		m_laptop = new PairedPeer(laptop.DeviceId, laptop.Fingerprint, laptop.DisplayName, new string('f', 64));
 	}
 
 	private Store NewStore()

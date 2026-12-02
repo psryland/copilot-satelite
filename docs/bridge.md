@@ -265,21 +265,30 @@ peer resume exchange — and it is invisible in tests that do not put a second f
 
 ## Adding a machine
 
-A machine is added by two people at once. Both open the add-a-machine window; whichever clicks
-first calls the other. Each screen shows a six-digit code and each person answers for their own
-machine. A single refusal settles the attempt, so the refusing side does not wait for an answer
-that a machine which has already hung up will never send.
+A machine is added by two people at once, or one person at both. Both open the add-a-machine
+window, and each window shows a fresh session code. Typing one machine's code into the other makes
+both connect to the relay under a pipe key hashed from that code; the machine that shows the code
+is the TLS server and the one that typed it is the client. Each screen then shows a six-digit
+code and each person answers for their own machine. A single refusal settles the attempt, so the
+refusing side does not wait for an answer that a machine which has already hung up will never send.
 
-The code is derived from both certificates and both nonces, sorted so the two ends agree on the
-order, with the protocol version inside the hash. Each side feeds in the fingerprint its own TLS
-handshake observed, never one carried in a message — a pairing offer deliberately contains no
-fingerprint at all. That is what a machine in the middle cannot defeat: it holds its own key, so
-it can only ever produce a code that matches one screen. Two ends that present the same key are
-refused outright, because there is nothing for a code to tell apart.
+The session code is not a secret and authenticates nothing. It only decides which two connections
+the relay joins. A stranger who guesses one can start a pairing, which the two people then refuse
+because the numbers do not match.
 
-This is the one moment an unknown certificate is accepted, and it is bounded: a machine announces
-itself, and accepts calls at all, only while that window is open. A machine that is not being
-added is not reachable.
+The six-digit code is derived from both certificates and both nonces, sorted so the two ends agree
+on the order, with the protocol version inside the hash. Each side feeds in the fingerprint its own
+TLS handshake observed, never one carried in a message — a pairing offer deliberately contains no
+fingerprint at all. That is what a machine in the middle, including the relay, cannot defeat: it
+holds its own key, so it can only ever produce a code that matches one screen. Two ends that
+present the same key are refused outright, because there is nothing for a code to tell apart.
+
+Both machines also record a relay key for the pair, hashed from the two nonces. The nonces travel
+only inside the pairing TLS, so the relay, and anyone who saw the session code, cannot compute it.
+
+This is the one moment an unknown certificate is accepted, and it is bounded: a machine accepts an
+unknown certificate only on the pipe of a code its own window is showing, and only while that
+window is open. A machine that is not being added is not reachable this way.
 
 ## Remembering machines
 
@@ -303,10 +312,11 @@ there is never a moment where it is no longer listed but its work is still autho
 
 ## Running the bridge
 
-The tray application is what runs the bridge. It keeps three things going independently: it
-answers sessions on this machine, it listens for the other machine, and it dials the other
-machine. They are separate so that one failing does not stop the others — a machine with no
-network still serves its own sessions, and a machine that cannot be dialled can still dial.
+The tray application is what runs the bridge. It keeps four things going independently: it
+answers sessions on this machine, it listens for the other machine, it dials the other machine,
+and it meets the other machine through the relay when there is a reason to. They are separate so
+that one failing does not stop the others — a machine with no network still serves its own
+sessions, and a machine that cannot be dialled can still dial.
 
 The listening port is opened only once at least one machine is paired. An application that has
 never paired is not reachable at all, which is a smaller thing to explain to a firewall and a
@@ -320,6 +330,31 @@ and is a stated limit rather than an oversight.
 Forgetting a machine drops its connection there and then. Withdrawing trust only decides the next
 handshake, so a machine that is already connected would otherwise keep talking until it chose to
 hang up.
+
+## The relay
+
+Machines on different networks cannot reach each other's ports, so they meet through the relay: a
+small service that joins the two WebSockets presenting the same pipe key and copies bytes between
+them. It is trusted with nothing. The machines run the same pinned mutual TLS through the pipe that
+they run over a direct connection, so the relay carries only ciphertext and cannot pose as either
+machine. The lower device identifier takes the TLS client role so the two ends never both wait to
+be called.
+
+The relay is used on demand: while something is shared with the paired machine, while a binding
+is active, or for two minutes after a request needed the paired machine. An idle machine therefore
+holds no connection to the relay, and the relay, which scales to zero, costs nothing while nobody
+uses it. A request that finds no link asks for one and waits briefly for it, instead of failing at
+once.
+
+When two links exist, both machines keep the same one. A direct link dialled by the lower
+identifier ranks highest, the relayed link next, and the other direct link lowest, and a new link
+replaces the current one only if it ranks strictly higher. Dialling continues while a relayed link
+is up, so a pair that meets through the relay moves to a direct link as soon as one becomes
+possible.
+
+The relay holds lone ends for a bounded time, limits connections per address, and keeps everything
+in memory. It runs as a single replica, because two replicas could hold the two ends of one pipe
+in processes that cannot see each other.
 
 A machine is trusted only once its pairing has been written to disk. Trusting it first would
 allow a failed save to leave a machine connected now that will be a stranger after a restart.
@@ -408,10 +443,10 @@ one. That a task, its reply, and a follow-up genuinely arrive in a live session,
 question answered on one machine at the same moment as its mirror resolves cleanly, are the two
 things a second machine is needed to establish.
 
-Pairing is exercised over real TLS between two identities, but both ends are on one machine. That
-multicast announcements cross this particular network, that the two people see the same code on
-two screens, and that a machine found by announcement can afterwards be reached by the hostname it
-gave, are the parts of adding a machine that only two machines can settle.
+Pairing and relayed links are exercised over real TLS through a local instance of the relay, but
+both ends are on one machine. That the two people see the same code on two screens, that the hosted
+relay joins machines behind real networks and proxies, and that a pair met through the relay moves
+to a direct link on a shared network, are the parts only two machines can settle.
 
 Installing is exercised end to end against the real packaged application, but into a temporary
 folder with a stand-in for the registry. That the installed copy runs on a machine which has

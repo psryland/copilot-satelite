@@ -146,7 +146,7 @@ public class PeerTrustTests
 	{
 		var trust = new PeerTrust();
 		using var peer = DeviceIdentity.Create("laptop");
-		trust.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(peer), "Paul's laptop"));
+		trust.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(peer), "Paul's laptop", new string('f', 64)));
 
 		Assert.Equal("laptop", trust.Verify(peer).DeviceId);
 	}
@@ -158,7 +158,7 @@ public class PeerTrustTests
 		var trust = new PeerTrust();
 		using var genuine = DeviceIdentity.Create("laptop");
 		using var impostor = DeviceIdentity.Create("laptop");
-		trust.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(genuine), "Paul's laptop"));
+		trust.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(genuine), "Paul's laptop", new string('f', 64)));
 
 		var error = Assert.Throws<PeerRejectedException>(() => trust.Verify(impostor));
 		Assert.Equal(EPeerRejection.NotPaired, error.Reason);
@@ -169,7 +169,7 @@ public class PeerTrustTests
 	{
 		var trust = new PeerTrust();
 		using var peer = DeviceIdentity.Create("laptop");
-		trust.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(peer), "Paul's laptop"));
+		trust.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(peer), "Paul's laptop", new string('f', 64)));
 
 		trust.Forget("laptop");
 
@@ -210,10 +210,10 @@ public sealed class PeerLinkTests : IDisposable
 	private static (PeerTrust server, PeerTrust client) MutualTrust(X509Certificate2 server_identity, X509Certificate2 client_identity)
 	{
 		var server = new PeerTrust();
-		server.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(client_identity), "Laptop"));
+		server.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(client_identity), "Laptop", new string('f', 64)));
 
 		var client = new PeerTrust();
-		client.Pair(new PairedPeer("desktop", PeerTrust.Fingerprint(server_identity), "Desktop"));
+		client.Pair(new PairedPeer("desktop", PeerTrust.Fingerprint(server_identity), "Desktop", new string('f', 64)));
 
 		return (server, client);
 	}
@@ -258,7 +258,7 @@ public sealed class PeerLinkTests : IDisposable
 		// The server has paired with nobody, so the stranger's certificate matches no pinned fingerprint.
 		var server_trust = new PeerTrust();
 		var stranger_trust = new PeerTrust();
-		stranger_trust.Pair(new PairedPeer("desktop", PeerTrust.Fingerprint(server_identity), "Desktop"));
+		stranger_trust.Pair(new PairedPeer("desktop", PeerTrust.Fingerprint(server_identity), "Desktop", new string('f', 64)));
 
 		var (listener, port) = Listener();
 		using var _ = listener;
@@ -291,7 +291,7 @@ public sealed class PeerLinkTests : IDisposable
 		using var client_identity = DeviceIdentity.Create("laptop");
 
 		var server_trust = new PeerTrust();
-		server_trust.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(client_identity), "Laptop"));
+		server_trust.Pair(new PairedPeer("laptop", PeerTrust.Fingerprint(client_identity), "Laptop", new string('f', 64)));
 
 		// The client has not paired with this server, so it must refuse even though the server would accept it.
 		var client_trust = new PeerTrust();

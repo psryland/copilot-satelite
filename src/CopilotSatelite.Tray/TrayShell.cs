@@ -429,12 +429,12 @@ internal sealed class TrayShell : IDisposable
 
 	private void AddMachine()
 	{
-		// This machine announces itself only while this window is open, so the flag that suppresses a second
-		// window is also what keeps the announcement bounded.
+		// This machine waits at the relay for a pairing only while this window is open, so the flag that suppresses
+		// a second window is also what keeps that wait bounded.
 		m_adding = true;
 		try
 		{
-			using var window = new AddMachineForm(m_identity);
+			using var window = new AddMachineForm(m_identity, Protocol.Relay);
 			window.ShowDialog();
 
 			// The window reports what was agreed rather than writing it, so that the decision to keep a machine

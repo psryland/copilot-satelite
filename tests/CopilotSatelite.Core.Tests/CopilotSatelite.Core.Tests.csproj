@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\CopilotSatelite.Core\CopilotSatelite.Core.csproj" />
+    <ProjectReference Include="..\..\src\CopilotSatelite.Relay\CopilotSatelite.Relay.csproj" />
   </ItemGroup>
 
 </Project>

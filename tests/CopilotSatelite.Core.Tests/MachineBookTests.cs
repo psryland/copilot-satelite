@@ -61,7 +61,7 @@ public class MachineBookTests
 
 	private static PairedPeer Peer(string name)
 	{
-		return new PairedPeer(Ids.New(), Hash(name), name);
+		return new PairedPeer(Ids.New(), Hash(name), name, new string('f', 64));
 	}
 
 	private static string Hash(string text)

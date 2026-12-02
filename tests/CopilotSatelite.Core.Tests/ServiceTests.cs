@@ -20,7 +20,7 @@ public sealed class ServiceTests : IDisposable
 	// instead of depending on this machine's name resolving to something a test can answer on.
 	private PairedPeer AsPeer(MachineIdentity machine)
 	{
-		return new PairedPeer(machine.DeviceId, machine.Fingerprint, machine.DisplayName);
+		return new PairedPeer(machine.DeviceId, machine.Fingerprint, machine.DisplayName, new string('f', 64));
 	}
 
 	private Store NewStore()
@@ -41,9 +41,9 @@ public sealed class ServiceTests : IDisposable
 		return port;
 	}
 
-	private BridgeService NewService(MachineIdentity machine, IEnumerable<PairedPeer> peers, int port, int dial_port, string? pipe_name = null)
+	private BridgeService NewService(MachineIdentity machine, IEnumerable<PairedPeer> peers, int port, int dial_port, string? pipe_name = null, Uri? relay = null)
 	{
-		var service = new BridgeService(machine, NewStore(), peers, pipe_name ?? $@"satelite-test-{Ids.New()}", port)
+		var service = new BridgeService(machine, NewStore(), peers, pipe_name ?? $@"satelite-test-{Ids.New()}", port, relay: relay)
 		{
 			DialPort = dial_port,
 		};
@@ -108,6 +108,26 @@ public sealed class ServiceTests : IDisposable
 
 		Assert.True(await Until(() => Connected(desktop, "laptop"), TimeSpan.FromSeconds(30)), "The desktop never saw the laptop.");
 		Assert.True(await Until(() => Connected(laptop, "desktop"), TimeSpan.FromSeconds(30)), "The laptop never saw the desktop.");
+	}
+
+	// Machines on different networks cannot dial each other, so they meet through the relay, and only because one
+	// has something to share and the other asked for it.
+	[Fact]
+	public async Task Machines_that_cannot_dial_each_other_connect_through_the_relay_when_wanted()
+	{
+		// Each dials a port nobody answers, so only the relay can join them.
+		await using var relay = await LocalRelay.StartAsync();
+		var desktop = NewService(m_desktop, [AsPeer(m_laptop)], FreePort(), FreePort(), relay: relay.Uri);
+		var laptop = NewService(m_laptop, [AsPeer(m_desktop)], FreePort(), FreePort(), relay: relay.Uri);
+		_ = desktop.RunAsync(m_cancel.Token);
+		_ = laptop.RunAsync(m_cancel.Token);
+
+		// A share on the desktop makes it wait at the relay; the laptop asking for offers makes it come too.
+		var share = desktop.Grants.CreateShare(Make.Session(), "laptop", "Physics sandbox");
+		var offers = await laptop.OffersAsync(m_cancel.Token);
+
+		Assert.Equal(share.ShareId, Assert.Single(offers).ShareId);
+		Assert.True(Connected(laptop, "desktop"));
 	}
 
 	// A second authenticated connection can finish just after the preferred link becomes active. Rejecting that
