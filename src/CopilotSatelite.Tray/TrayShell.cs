@@ -56,8 +56,8 @@ internal sealed class TrayShell : IDisposable
 		m_offer_timer.Tick += async (_, _) =>
 		{
 			// Copilot titles can change without a bridge event, so standing shares are refreshed on the existing poll.
-			if (SynchronizeShareNames() && !m_icon.ContextMenuStrip!.Visible)
-				Rebuild();
+			if (SynchronizeShareNames())
+				RebuildIfClosed();
 
 			await RefreshOffersAsync();
 		};
@@ -116,7 +116,7 @@ internal sealed class TrayShell : IDisposable
 		{
 			menu.BeginInvoke(() =>
 			{
-				Rebuild();
+				RebuildIfClosed();
 				_ = RefreshOffersAsync();
 			});
 		}
@@ -125,7 +125,7 @@ internal sealed class TrayShell : IDisposable
 	private void On_sessions_changed()
 	{
 		if (m_icon.ContextMenuStrip is { IsHandleCreated: true } menu)
-			menu.BeginInvoke(Rebuild);
+			menu.BeginInvoke(RebuildIfClosed);
 	}
 
 	private TrayState State()
@@ -220,8 +220,7 @@ internal sealed class TrayShell : IDisposable
 			if (peer is null)
 			{
 				m_offers = [];
-				if (!m_icon.ContextMenuStrip!.Visible)
-					Rebuild();
+				RebuildIfClosed();
 
 				return;
 			}
@@ -241,8 +240,7 @@ internal sealed class TrayShell : IDisposable
 				m_icon.ShowBalloonTip(7000);
 			}
 
-			if (!m_icon.ContextMenuStrip!.Visible)
-				Rebuild();
+			RebuildIfClosed();
 		}
 		catch (OperationCanceledException) when (m_running.IsCancellationRequested)
 		{
@@ -251,8 +249,7 @@ internal sealed class TrayShell : IDisposable
 		{
 			// The peer can drop between the presence snapshot and the request; the next poll will retry.
 			m_offers = [];
-			if (!m_icon.ContextMenuStrip!.Visible)
-				Rebuild();
+			RebuildIfClosed();
 		}
 		catch (Exception error)
 		{
@@ -357,6 +354,20 @@ internal sealed class TrayShell : IDisposable
 					MessageBoxButtons.OK,
 					MessageBoxIcon.Warning);
 			}
+		}
+
+		Rebuild();
+	}
+
+	// Applies a background state change to the menu only while it is closed. Replacing the items of an open menu
+	// closes it under the user's pointer, and the Opening handler rebuilds from fresh state anyway.
+	private void RebuildIfClosed()
+	{
+		// The tooltip has no such problem, so it stays current even while the menu is open.
+		if (m_icon.ContextMenuStrip!.Visible)
+		{
+			m_icon.Text = TrayMenu.Tip(State());
+			return;
 		}
 
 		Rebuild();
