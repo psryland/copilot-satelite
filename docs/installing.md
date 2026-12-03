@@ -87,10 +87,20 @@ The machine identity, paired machines, and message history under
 `%LOCALAPPDATA%\CopilotSatelite` are user data and are deliberately retained. Delete that folder
 separately only when you intend to require pairing again.
 
-## Unsigned package warning
+## Code signing
 
-The MSI is not signed. Windows therefore reports an unknown publisher. Code signing requires a
-trusted signing certificate; it cannot be solved by installer metadata.
+Released builds sign both `CopilotSatelite.exe` and the MSI as **Rylogic Limited** using Azure
+Artifact Signing, with a timestamp, so Windows shows a verified publisher. Check a download with:
+
+```powershell
+Get-AuthenticodeSignature .\CopilotSateliteInstaller_v<version>.msi
+```
+
+`tools\Publish.csx` signs by default and fails if it cannot. Signing needs the Sign CLI
+(`dotnet tool install -g sign --prerelease`) and an Azure CLI login that is allowed to sign with the
+account in `tools\signing.json`. Set `SIGN_AZURE_CONFIG_DIR` to use a separate Azure CLI profile.
+Forks and local builds without that access pass `-- --unsigned`; Windows then reports an unknown
+publisher.
 
 ## Pairing two machines
 

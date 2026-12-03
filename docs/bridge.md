@@ -474,7 +474,7 @@ to a direct link on a shared network, are the parts only two machines can settle
 
 Installing is exercised end to end against the real packaged application, but into a temporary
 folder with a stand-in for the registry. That the installed copy runs on a machine which has
-never had .NET on it, and what Windows SmartScreen actually does to an unsigned application on a
+never had .NET on it, and what Windows SmartScreen actually does to a newly signed application on a
 machine that has not seen it before, are not established here.
 
 The install, update and removal questions themselves are windows the user answers, and no test

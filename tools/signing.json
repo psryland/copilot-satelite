@@ -1,0 +1,8 @@
+{
+	"endpoint": "https://jpe.codesigning.azure.net/",
+	"account": "rylogic-signing",
+	"certificate_profile": "rylogic",
+	"tenant_id": "cf93725b-6330-4c8b-bcf8-32e7d6df504a",
+	"description": "Copilot Satelite",
+	"description_url": "https://github.com/psryland/copilot-satelite"
+}

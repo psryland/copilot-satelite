@@ -114,7 +114,6 @@ The rules and their rationale are in [`docs/bridge.md`](docs/bridge.md).
   directory, and selection attachments are rejected.
 - The reply is returned when the remote task finishes; there are no progress chunks during long
   tasks yet.
-- The MSI is unsigned, so Windows reports an unknown publisher.
 - Pairing two PCs is the only topology.
 - The relay is a single small instance that scales to zero when unused, so the first relayed
   connection after a quiet period can take a few seconds while it starts. It costs money while it
@@ -137,7 +136,10 @@ Build the installer (downloads WiX 3.14 on first use into the ignored `tools\wix
 dotnet script tools\Publish.csx
 ```
 
-This writes `artifacts\CopilotSateliteInstaller_v<version>.msi`. The version is `VersionPrefix`
+This writes `artifacts\CopilotSateliteInstaller_v<version>.msi`. The application and the MSI are
+signed as Rylogic Limited with Azure Artifact Signing (settings in `tools\signing.json`), which needs
+the [Sign CLI](https://www.nuget.org/packages/sign) and an `az login` allowed to use that signing
+account. Without that access, build with `dotnet script tools\Publish.csx -- --unsigned`. The version is `VersionPrefix`
 in `Directory.Build.props`; increase it for every release so Windows Installer treats the MSI as
 an upgrade, then tag `v<version>` and attach the MSI to a GitHub release.
 
