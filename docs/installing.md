@@ -243,6 +243,10 @@ application that has never paired is not reachable at all.
 **An update will not install.** The application is running. Quit it from the notification area
 first.
 
+**The install fails with "an unexpected error" (code 2330, argument 448).** A folder on the path
+`%USERPROFILE%\.copilot\extensions` is a symbolic link or junction. Windows Installer refuses to
+write through links. Make `extensions` a real folder; links for other extensions inside it are fine.
+
 **An update installed but misbehaves.** Uninstall it from **Installed apps**, then install the
 previous MSI. Identity and pairing data are retained.
 
