@@ -5,7 +5,7 @@ import { Identify } from "./identity.mjs";
 import { BridgeLink } from "./link.mjs";
 import { PeerDeviceId } from "./peer-status.mjs";
 import { SessionRuntime } from "./runtime.mjs";
-import { ControllingName, ControlMode, RemoteModelId, RemoteModelProvider, RemoteProviderName } from "./remote-provider.mjs";
+import { ControllingName, ControlMode, RemoteModel, RemoteModelProvider, RemoteProviderName, RemoteProxyAgent } from "./remote-provider.mjs";
 import { Tools } from "./tools.mjs";
 
 // The bridge cannot know a session before it exists, so the session names itself on connect instead of being
@@ -25,12 +25,24 @@ let control_mode;
 
 // The provider is registered as part of joining the foreground session, so no user model configuration is
 // required. Its request handler becomes usable after the session binds to a worker.
-const remote_provider = new RemoteModelProvider(remote_request =>
+const remote_provider = new RemoteModelProvider(async remote_request =>
 {
+	// Refuse forwarding until this extension has an authenticated local bridge connection.
 	if (!runtime)
 		throw new Error("The Satelite runtime is not ready.");
 
-	return runtime.RequestRemote(remote_request);
+	// An ended binding must also release proxy mode, without hiding the forwarding error.
+	try
+	{
+		// The worker owns reasoning and tool execution for this request.
+		return await runtime.RequestRemote(remote_request);
+	}
+	finally
+	{
+		// A temporary peer outage keeps its binding and proxy selections for reconnection.
+		if (!runtime.Bound)
+			await remote_session_mode.Restore();
+	}
 });
 await remote_provider.Start();
 
@@ -193,23 +205,14 @@ const tools = Tools.map(tool => ({
 
 session = await joinSession({
 	tools,
+	agents: { definitions: [RemoteProxyAgent] },
 	providers: [{
 		name: RemoteProviderName,
 		type: "openai",
 		wireApi: "completions",
 		baseUrl: remote_provider.BaseUrl,
 	}],
-	models: [{
-		id: RemoteModelId,
-		provider: RemoteProviderName,
-		wireModel: RemoteModelId,
-		modelId: "gpt-5.4-mini",
-		name: "Satelite Remote Session",
-		maxPromptTokens: 128000,
-		maxContextWindowTokens: 128000,
-		maxOutputTokens: 32768,
-		capabilities: { supports: { vision: true, reasoningEffort: false } },
-	}],
+	models: [RemoteModel],
 });
 host_session_id = session.sessionId;
 control_mode = new ControlMode(session);

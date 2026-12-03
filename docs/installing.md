@@ -159,19 +159,21 @@ In the existing Copilot session on the other machine, either use the tray's **Co
 1. Use `satelite_controllable` to list the sessions this machine may control.
 2. Use `satelite_take_control` with the displayed `share_id`. Confirm the session label when
    Copilot asks.
-3. Type an ordinary text prompt. Taking control selects the `satelite/remote` model and renames the
-   session `[OTHER-PC] - Session title`, so the prompt runs in the controlled session and its
-   reply appears as the local assistant response.
+3. Type an ordinary text prompt. Taking control selects the **Satelite proxy** agent and
+   `satelite/remote` model and renames the session `[OTHER-PC] - Session title`, so the prompt
+   runs in the controlled session and its reply appears as the local assistant response.
 4. Use `satelite_send` when explicit task submission is preferable, or `satelite_status` to inspect
    the connection without sending anything.
 
-Taking control does not start a replacement agent or a new session. It connects the two Copilot
-sessions that are already open. The controlling session is a facade while control is active: the
-controlled session receives each ordinary text prompt, performs its reasoning and tool work on the
-remote machine, and returns the final reply through the local model-provider request. The model
-and session name that were in use before taking control are restored when it fails, is withdrawn,
-or becomes stale. A local tray restart preserves control and the selected remote model while the
-extension keeps attempting to reconnect in the background.
+Taking control does not start another reasoning process or a new session. It connects the two
+Copilot sessions that are already open. The controlling session is a facade while control is
+active: the controlled session receives each ordinary text prompt, performs its reasoning and tool
+work on the remote machine, and returns the final reply through the local model-provider request.
+The proxy agent does not expose local coding tools or use the local coding agent's prompt, so their
+context cost cannot prevent a prompt from reaching the remote session. The session's normal tool
+configuration is unchanged. The agent, exact model settings and session name that were in use
+before taking control are restored when it fails or ends. A local tray restart preserves control
+and proxy mode while the extension keeps attempting to reconnect in the background.
 
 This provider mode is experimental. Ordinary prompts may include image blobs totalling at most
 10 MiB of decoded image data; the MIME type and display name are preserved when the worker

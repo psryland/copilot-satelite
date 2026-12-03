@@ -249,6 +249,7 @@ test("a provider request is refused before submission when its binding is no lon
 	const { bridge, runtime } = Bound("proxy", { binding_state: "revoked" });
 
 	await assert.rejects(runtime.RequestRemote(RemoteRequest("run it")), /binding is no longer active/);
+	assert.equal(runtime.Bound, false);
 	assert.equal(bridge.submitted.some(x => x.kind === "submit"), false);
 });
 

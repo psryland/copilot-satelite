@@ -49,8 +49,9 @@ read the traffic or pose as either PC. See [`docs/relay-hosting.md`](docs/relay-
    asked. The controlling session is renamed `[OTHER-PC] - Session title` so you can see what it
    controls and where.
 6. **Type prompts as normal.** While in control, the session uses the `satelite/remote` model, so
-   each prompt runs on the other PC and the reply appears here. Your previous model and session
-   name are restored when control ends.
+   each prompt runs on the other PC and the reply appears here. A tool-restricted **Satelite
+   proxy** agent keeps local coding context out of forwarding requests. Your previous agent, model
+   settings and session name are restored when control ends.
 
 There is also a `copilot-satelite` Copilot skill in
 [psryland/copilot-skills](https://github.com/psryland/copilot-skills) that performs the install,
@@ -133,6 +134,10 @@ dotnet build -c Debug
 dotnet test -c Debug
 cd src\extension; node --test
 ```
+
+The proxy context integration test also needs `SATELITE_TEST_SDK` set to an installed SDK's
+`index.js` and `SATELITE_TEST_CLI` set to its matching CLI entry point. It uses a loopback provider,
+does not call a real model, and is skipped when those paths are not supplied.
 
 Build the installer (downloads WiX 3.14 on first use into the ignored `tools\wix\wix`):
 

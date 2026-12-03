@@ -4,6 +4,30 @@ import { createHash, randomUUID } from "node:crypto";
 export const RemoteProviderName = "satelite";
 export const RemoteModelId = "remote";
 export const RemoteModelSelection = `${RemoteProviderName}/${RemoteModelId}`;
+
+// A bound proxy forwards requests rather than reasoning or executing tools on the local PC.
+export const RemoteProxyAgent = {
+	name: "satelite-proxy",
+	displayName: "Satelite proxy",
+	description: "Forwards requests to the connected remote session.",
+	prompt: "Forward the latest user request to the connected remote session and return its reply.",
+	tools: [],
+	infer: false,
+};
+
+// Model-scoped prompt replacement excludes the host's default instructions even when an agent is selected.
+export const RemoteModel = {
+	id: RemoteModelId,
+	provider: RemoteProviderName,
+	wireModel: RemoteModelId,
+	modelId: "gpt-5.4-mini",
+	name: "Satelite Remote Session",
+	maxPromptTokens: 128000,
+	maxContextWindowTokens: 128000,
+	maxOutputTokens: 32768,
+	systemMessage: { mode: "replace", content: RemoteProxyAgent.prompt },
+	capabilities: { supports: { vision: true, reasoningEffort: false } },
+};
 export const MaxImageBytes = 10 * 1024 * 1024;
 const MaxProviderRequestBytes = 32 * 1024 * 1024;
 
@@ -143,63 +167,91 @@ export class RemoteModelProvider
 	}
 }
 
-// Puts a session into, and back out of, controlling a session on another machine. The model and the session name always change
-// together, so a session never routes prompts to another machine without saying so, and never claims to when it does not.
+// Puts a session into, and back out of, controlling a session on another machine. The forwarding agent, model and session name
+// always change together, so a session never routes prompts to another machine without saying so.
 export class ControlMode
 {
 	constructor(session)
 	{
+		// Selection changes belong only to this session and last only as long as its binding.
 		this.m_session = session;
-		this.m_previous_model = null;
-		this.m_previous_name = null;
+		this.m_previous = null;
 		this.m_active = false;
 	}
 
 	get Active()
 	{
+		// Activation remains pending until restoration succeeds, so a failed restore can be retried.
 		return this.m_active;
 	}
 
-	// Selects the Satelite provider for the next turn and renames the session after the controlled one, retaining the exact
-	// prior model settings and name.
+	// Selects a tool-restricted forwarding agent so local coding context cannot prevent remote admission, and renames the
+	// session after the session called label that it controls on the machine called peer_name.
 	async Activate(peer_name, label)
 	{
+		// Repeated activation must not overwrite the selections that preceded the binding.
 		if (this.m_active)
 			return;
 
-		// The previous state is captured before anything changes, so Restore always has a complete record to return to.
-		this.m_previous_model = await this.m_session.rpc.model.getCurrent();
-		this.m_previous_name = (await this.m_session.rpc.name.get()).name;
-		await this.m_session.setModel(RemoteModelSelection);
-		await this.m_session.rpc.name.set({ name: ControllingName(peer_name, label) });
+		// Keep every selection before changing any; selecting an agent may also affect the model.
+		const model = await this.m_session.rpc.model.getCurrent();
+		const { agent } = await this.m_session.rpc.agent.getCurrent();
+		const { name } = await this.m_session.rpc.name.get();
+		this.m_previous = { model, agent, name };
 		this.m_active = true;
+		try
+		{
+			// Agent-scoped tools and instructions leave the user's ordinary session configuration untouched.
+			await this.m_session.rpc.agent.select({ name: RemoteProxyAgent.name });
+			await this.SelectModel(RemoteModelSelection);
+			await this.m_session.rpc.name.set({ name: ControllingName(peer_name, label) });
+		}
+		catch (error)
+		{
+			// A partial mode switch must not leave the session in forwarding mode without a binding.
+			await this.Restore();
+			throw error;
+		}
 	}
 
-	// Restores the model and name that were active before control started.
+	// Restores the exact agent, model settings and session name that preceded control.
 	async Restore()
 	{
+		// Keep the saved selections until every restoration operation succeeds.
 		if (!this.m_active)
 			return;
 
-		// The state is cleared first, so a failed restore cannot be repeated against a later activation's record.
-		const previous_model = this.m_previous_model;
-		const previous_name = this.m_previous_name;
-		this.m_previous_model = null;
-		this.m_previous_name = null;
-		this.m_active = false;
-
 		// A session that had no name has nothing to return to, so the controlling name stays until Copilot or the user replaces it.
-		if (previous_name)
-			await this.m_session.rpc.name.set({ name: previous_name });
+		const { model, agent, name } = this.m_previous;
+		if (name)
+			await this.m_session.rpc.name.set({ name });
 
-		if (!previous_model?.modelId)
+		// Restore by stable agent identity, not display name, before applying the saved model settings.
+		if (agent !== null)
+			await this.m_session.rpc.agent.select({ name: agent.id });
+		else
+			await this.m_session.rpc.agent.deselect();
+
+		// Agent selection may carry model defaults; the user's saved selection takes precedence.
+		await this.SelectModel(model.modelId, {
+			reasoningEffort: model.reasoningEffort,
+			contextTier: model.contextTier,
+			...(model.modelId === "auto" ? { autoTier: model.autoTier ?? null } : {}),
+		});
+		this.m_previous = null;
+		this.m_active = false;
+	}
+
+	// Applies a model selection without mistaking a compaction confirmation or refusal for success.
+	async SelectModel(model_id, options = {})
+	{
+		// During a turn the runtime may queue the switch; otherwise it must apply the requested selection.
+		const result = await this.m_session.rpc.model.switchTo({ modelId: model_id, ...options });
+		if (result.deferred === true || (await this.m_session.rpc.model.getCurrent()).modelId === model_id)
 			return;
 
-		await this.m_session.setModel(previous_model.modelId, {
-			reasoningEffort: previous_model.reasoningEffort,
-			contextTier: previous_model.contextTier,
-			...(previous_model.modelId === "auto" ? { autoTier: previous_model.autoTier ?? null } : {}),
-		});
+		// The native picker owns any required human confirmation; the extension must not approve it.
+		throw new Error(result.message ?? result.warning ?? `The session could not select model "${model_id}" (${result.status ?? "selection unchanged"}).`);
 	}
 }
 
