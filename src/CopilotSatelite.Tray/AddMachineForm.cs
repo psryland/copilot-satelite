@@ -2,16 +2,19 @@ using CopilotSatelite.Core;
 
 namespace CopilotSatelite.Tray;
 
-// The add-a-PC window. Two PCs pair through the relay: this window shows a code for the other PC's user to type,
-// and accepts the other PC's code in return. Whichever code is used, both people then compare a six-digit number,
-// which is what proves the two PCs are talking to each other. This PC waits at the relay only while the window is open.
+// The add-a-PC window. This window shows a code for the other PC's user to type, and accepts the other PC's code in return.
+// PCs on the same network meet directly, by name or address; PCs on different networks meet at the user's own relay, if one is set.
+// Whichever way they meet, both people then compare a six-digit number, which is what proves the two PCs are talking to each other.
+// This PC listens for a pairing, and waits at the relay, only while the window is open.
 internal sealed class AddMachineForm : Form
 {
 	private readonly MachineIdentity m_identity;
-	private readonly Uri m_relay;
+	private readonly RelayEndpoint? m_relay;
+	private readonly PairingListener? m_listener;
 	private readonly string m_code = PairingCode.Create();
 	private readonly Label m_shown = new();
 	private readonly TextBox m_typed = new();
+	private readonly TextBox m_address = new();
 	private readonly Label m_status = new();
 	private readonly Button m_pair = new() { Text = "Pair PCs", Enabled = false };
 	private readonly CancellationTokenSource m_closing = new();
@@ -22,13 +25,14 @@ internal sealed class AddMachineForm : Form
 	// what is kept stays the responsibility of the part of the application that owns the store.
 	public PairedPeer? Added { get; private set; }
 
-	public AddMachineForm(MachineIdentity identity, Uri relay)
+	public AddMachineForm(MachineIdentity identity, RelayEndpoint? relay)
 	{
-		// Lay out the code to read out, the box for the other PC's code, and a status line.
+		// Lay out the code to read out, the boxes for the other PC's code and name, and a status line.
 		m_identity = identity;
 		m_relay = relay;
+		m_listener = Listen();
 
-		DialogVisuals.Configure(this, "Add a PC", new Size(520, 430));
+		DialogVisuals.Configure(this, "Add a PC", new Size(520, 520));
 
 		var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
 		var content = new TableLayoutPanel
@@ -36,10 +40,12 @@ internal sealed class AddMachineForm : Form
 			Dock = DockStyle.Fill,
 			Padding = new Padding(24, 18, 24, 18),
 			ColumnCount = 1,
-			RowCount = 5,
+			RowCount = 7,
 		};
 		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
 		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 70F));
+		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
+		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
 		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
 		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
 		content.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
@@ -58,6 +64,10 @@ internal sealed class AddMachineForm : Form
 		m_typed.MaxLength = 16;
 		m_typed.PlaceholderText = "XXXX-XXXX";
 
+		m_address.Dock = DockStyle.Fill;
+		m_address.Font = new Font("Segoe UI", 11F, FontStyle.Regular, GraphicsUnit.Point);
+		m_address.PlaceholderText = m_relay is null ? "Name or address of the other PC" : "Leave empty to pair through your relay";
+
 		m_status.Dock = DockStyle.Fill;
 		m_status.ForeColor = DialogVisuals.MutedText;
 		m_status.TextAlign = ContentAlignment.TopLeft;
@@ -67,7 +77,9 @@ internal sealed class AddMachineForm : Form
 		content.Controls.Add(m_shown, 0, 1);
 		content.Controls.Add(DialogVisuals.FieldLabel("Or type the code shown on the other PC"), 0, 2);
 		content.Controls.Add(m_typed, 0, 3);
-		content.Controls.Add(m_status, 0, 4);
+		content.Controls.Add(DialogVisuals.FieldLabel("Other PC's name, if it is on this network"), 0, 4);
+		content.Controls.Add(m_address, 0, 5);
+		content.Controls.Add(m_status, 0, 6);
 
 		Controls.Add(content);
 		Controls.Add(DialogVisuals.ActionBar(m_pair, cancel));
@@ -83,6 +95,36 @@ internal sealed class AddMachineForm : Form
 		_ = Host_code();
 	}
 
+	// Opens this PC to direct pairings from its own network. A taken port only rules out direct pairing in this direction,
+	// so the window still works without it.
+	private static PairingListener? Listen()
+	{
+		try
+		{
+			return PairingListener.Start(Protocol.PairingPort);
+		}
+		catch (System.Net.Sockets.SocketException)
+		{
+			return null;
+		}
+	}
+
+	// What this PC is doing while it waits, so the person knows which ways in are open.
+	private string WaitingText()
+	{
+		// Name the ways the other PC can reach this one.
+		var ways = (m_listener, m_relay) switch
+		{
+			(not null, not null) => "on this network or through your relay",
+			(not null, null) => "on this network",
+			(null, not null) => $"through your relay (port {Protocol.PairingPort} is in use, so not directly)",
+			(null, null) => null,
+		};
+		return ways is null
+			? $"This PC cannot be reached: port {Protocol.PairingPort} is in use and no relay is set. You can still type the other PC's code and name."
+			: $"Waiting for the other PC {ways}...";
+	}
+
 	// Waits at the relay under this window's code until the other PC's user types it, then pairs with that PC.
 	// Keeps waiting until the window closes or this user types the other PC's code instead.
 	private async Task Host_code()
@@ -90,14 +132,20 @@ internal sealed class AddMachineForm : Form
 		// A fresh hosting scope, so typing the other PC's code can stop this one without closing the window.
 		var hosting = CancellationTokenSource.CreateLinkedTokenSource(m_closing.Token);
 		m_hosting = hosting;
-		Status("Waiting for the other PC...", error: false);
+		if (m_listener is null && m_relay is null)
+		{
+			Status(WaitingText(), error: true);
+			return;
+		}
+
+		Status(WaitingText(), error: false);
 
 		while (!hosting.IsCancellationRequested)
 		{
 			try
 			{
 				// The relay gives up on a lone wait after a while, so a returned attempt is the only way out of the loop.
-				using var attempt = await PairingLink.HostAsync(m_identity, m_relay, m_code, hosting.Token);
+				using var attempt = await PairingLink.HostAsync(m_identity, m_code, m_listener, m_relay, Relay_problem, hosting.Token);
 				Busy(true);
 				try
 				{
@@ -111,17 +159,22 @@ internal sealed class AddMachineForm : Form
 				if (Added is not null)
 					return;
 
-				Status("Waiting for the other PC...", error: false);
+				Status(WaitingText(), error: false);
 			}
 			catch (OperationCanceledException) when (hosting.IsCancellationRequested)
 			{
 				return;
 			}
+			catch (RelayRefusedException) when (m_listener is null)
+			{
+				// With no other way in, a refused relay token leaves nothing to wait for. Relay_problem has said why.
+				return;
+			}
 			catch (Exception error) when (!hosting.IsCancellationRequested)
 			{
-				// The relay may be unreachable, or the other PC left part way through. Say so, then try again.
+				// The other PC may have left part way through. Say so, then try again.
 				if (error is not IOException)
-					Status($"Cannot reach the pairing service. Retrying...\n{error.Message}", error: true);
+					Status($"Pairing did not complete. Retrying...\n{error.Message}", error: true);
 
 				await Task.Delay(TimeSpan.FromSeconds(3), hosting.Token).ContinueWith(_ => { }, TaskScheduler.Default);
 			}
@@ -142,6 +195,14 @@ internal sealed class AddMachineForm : Form
 			return;
 		}
 
+		// Without a name for the other PC, the relay is the only way to reach it.
+		var address = m_address.Text.Trim();
+		if (address.Length == 0 && m_relay is null)
+		{
+			Explain("Type the other PC's name or address. PCs on different networks need a relay; see Relay settings in the tray menu.");
+			return;
+		}
+
 		// Stop waiting under this PC's code so only one pairing can be under way.
 		m_hosting?.Cancel();
 		Busy(true);
@@ -151,7 +212,9 @@ internal sealed class AddMachineForm : Form
 			// Bound the wait so a mistyped code is reported rather than waiting until the relay gives up.
 			using var waiting = CancellationTokenSource.CreateLinkedTokenSource(m_closing.Token);
 			waiting.CancelAfter(TimeSpan.FromSeconds(30));
-			using var attempt = await PairingLink.JoinAsync(m_identity, m_relay, code, waiting.Token);
+			using var attempt = address.Length != 0
+				? await PairingLink.JoinDirectAsync(m_identity, address, Protocol.PairingPort, code, waiting.Token)
+				: await PairingLink.JoinAsync(m_identity, m_relay!, code, waiting.Token);
 			await Settle(attempt);
 		}
 		catch (Exception) when (m_closing.IsCancellationRequested)
@@ -160,9 +223,13 @@ internal sealed class AddMachineForm : Form
 		}
 		catch (Exception error)
 		{
-			var reason = error is OperationCanceledException or IOException
-				? "The other PC did not answer. Check the code, and that the Add a PC window is open on it."
-				: error.Message;
+			var reason = error switch
+			{
+				RelayRefusedException => "Your relay refused this PC's token. Check Relay settings in the tray menu.",
+				System.Net.Sockets.SocketException when address.Length != 0 => $"Could not reach '{address}'. Check the name, that the Add a PC window is open on it, and that its firewall allows port {Protocol.PairingPort}.",
+				OperationCanceledException or IOException => "The other PC did not answer. Check the code, and that the Add a PC window is open on it.",
+				_ => error.Message,
+			};
 			Explain($"Could not pair.\n\n{reason}");
 		}
 		finally
@@ -213,6 +280,7 @@ internal sealed class AddMachineForm : Form
 		// The typed code is locked while it is in use.
 		m_busy = busy;
 		m_typed.Enabled = !busy;
+		m_address.Enabled = !busy;
 		m_pair.Text = busy ? "Pairing..." : "Pair PCs";
 		UseWaitCursor = busy;
 		Enable_pairing();
@@ -232,6 +300,17 @@ internal sealed class AddMachineForm : Form
 		m_status.BackColor = error ? DialogVisuals.Error : BackColor;
 	}
 
+	// Called from the relay wait's own thread; the status line is updated on the window's thread.
+	private void Relay_problem(Exception error)
+	{
+		// A refused token needs the person to act; anything else is retried.
+		var message = error is RelayRefusedException
+			? "Your relay refused this PC's token. Check Relay settings in the tray menu."
+			: $"Cannot reach your relay. Retrying...\n{error.Message}";
+		if (IsHandleCreated && !IsDisposed)
+			BeginInvoke(() => Status(message, error: true));
+	}
+
 	private void Explain(string message)
 	{
 		// A modal note, because each of these needs the person's attention before they try again.
@@ -240,8 +319,9 @@ internal sealed class AddMachineForm : Form
 
 	protected override void OnFormClosed(FormClosedEventArgs e)
 	{
-		// Closing the window is what stops this PC waiting at the relay, so the wait must actually stop.
+		// Closing the window is what stops this PC waiting for a pairing, so the wait and the listener must actually stop.
 		m_closing.Cancel();
+		m_listener?.Dispose();
 		base.OnFormClosed(e);
 	}
 

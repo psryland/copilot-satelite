@@ -41,7 +41,7 @@ public sealed class ServiceTests : IDisposable
 		return port;
 	}
 
-	private BridgeService NewService(MachineIdentity machine, IEnumerable<PairedPeer> peers, int port, int dial_port, string? pipe_name = null, Uri? relay = null)
+	private BridgeService NewService(MachineIdentity machine, IEnumerable<PairedPeer> peers, int port, int dial_port, string? pipe_name = null, RelayEndpoint? relay = null)
 	{
 		var service = new BridgeService(machine, NewStore(), peers, pipe_name ?? $@"satelite-test-{Ids.New()}", port, relay: relay)
 		{
@@ -117,8 +117,8 @@ public sealed class ServiceTests : IDisposable
 	{
 		// Each dials a port nobody answers, so only the relay can join them.
 		await using var relay = await LocalRelay.StartAsync();
-		var desktop = NewService(m_desktop, [AsPeer(m_laptop)], FreePort(), FreePort(), relay: relay.Uri);
-		var laptop = NewService(m_laptop, [AsPeer(m_desktop)], FreePort(), FreePort(), relay: relay.Uri);
+		var desktop = NewService(m_desktop, [AsPeer(m_laptop)], FreePort(), FreePort(), relay: relay.Endpoint);
+		var laptop = NewService(m_laptop, [AsPeer(m_desktop)], FreePort(), FreePort(), relay: relay.Endpoint);
 		_ = desktop.RunAsync(m_cancel.Token);
 		_ = laptop.RunAsync(m_cancel.Token);
 

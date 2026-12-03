@@ -1,12 +1,12 @@
 namespace CopilotSatelite.Relay;
 
-// The bounds that keep one public relay usable by everyone. The relay holds every pipe in memory and runs as a single
-// instance, so these are what stop one client, or a stranger, from taking all of it.
+// The bounds that keep a relay usable by all its clients. The relay holds every pipe in memory and runs as a single
+// instance, so these are what stop one client, or a leaked token, from taking all of it.
 public sealed record RelayLimits
 {
-	// Connections one network address may hold at once. A pair of machines needs at most two each, so this leaves room
-	// for several machines behind one NAT while still bounding a single abusive address.
-	public int ConnectionsPerAddress { get; init; } = 16;
+	// Connections one client token may hold at once. A machine needs only a few at a time (its standing links plus a
+	// pairing), so this leaves headroom while bounding what a single leaked token can occupy.
+	public int ConnectionsPerClient { get; init; } = 16;
 
 	// Pipe ends, waiting or joined, across the whole relay.
 	public int MaxConnections { get; init; } = 4000;

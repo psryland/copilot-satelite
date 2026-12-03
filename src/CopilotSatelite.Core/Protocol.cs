@@ -112,9 +112,9 @@ public static class Protocol
 	// a machine offers, not something the other end assumes.
 	public const int PeerPort = 47611;
 
-	// The relay that joins machines on different networks, and pairs machines by session code. It carries only the
-	// machines' own end-to-end TLS, so it needs no trust beyond being available.
-	public static Uri Relay { get; } = new("wss://satelite-relay.delightfulpebble-17114254.australiaeast.azurecontainerapps.io/");
+	// Where a machine waits for a direct pairing while its Add a machine window is open. Separate from PeerPort,
+	// which accepts only machines that are already paired.
+	public const int PairingPort = 47612;
 
 	public static JsonSerializerOptions Json { get; } = new()
 	{

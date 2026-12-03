@@ -11,8 +11,9 @@
 # Steps:
 #   1. Create the resource group
 #   2. Resolve the relay image's digest in GitHub Container Registry. The image is built and pushed by .github/workflows/relay-image.yml.
-#   3. Deploy the resources (logs, Container Apps environment, relay Container App)
-#   4. Print the relay URL to compile into the bridge as Protocol.Relay
+#   3. Read the existing list of authorized clients so a redeploy keeps it. A new relay starts with none and refuses everyone.
+#   4. Deploy the resources (logs, Container Apps environment, relay Container App)
+#   5. Print the relay URL. Grant each PC a token with ./infra/relay-access.ps1 -Grant <name>.
 
 param(
 	[Parameter(Mandatory = $true)]
@@ -72,23 +73,64 @@ Invoke-Az group create --name $ResourceGroup --location $Location --output none 
 $image = Resolve-RelayImage
 Write-Host "Relay image: $image" -ForegroundColor Yellow
 
-# 3. Resources. Registering providers is idempotent and avoids first-use failures in new subscriptions.
+# Return the relay's current list of authorized clients, or "{}" when the relay does not exist yet.
+# Only token hashes are stored in the list, so reading it reveals no client's token.
+function Get-RelayClients
+{
+	# A missing app is expected on the first deployment, so do not stop the script
+	$app = "$NamePrefix-relay"
+	$exists = & az containerapp show --name $app --resource-group $ResourceGroup --subscription $Subscription --query name --output tsv 2>$null
+	if ($LASTEXITCODE -ne 0 -or -not $exists)
+	{
+		return "{}"
+	}
+	$value = & az containerapp secret show --name $app --resource-group $ResourceGroup --secret-name relay-clients --subscription $Subscription --query value --output tsv 2>$null
+	if ($LASTEXITCODE -ne 0 -or -not $value)
+	{
+		return "{}"
+	}
+	return $value
+}
+
+# 3. Authorized clients
+$clients = Get-RelayClients
+$count = @(($clients | ConvertFrom-Json -AsHashtable).Keys).Count
+Write-Host "Keeping $count authorized client(s)" -ForegroundColor Yellow
+
+# 4. Resources. Registering providers is idempotent and avoids first-use failures in new subscriptions.
 Write-Host "Registering resource providers..." -ForegroundColor Yellow
 foreach ($provider in @("Microsoft.App", "Microsoft.OperationalInsights"))
 {
 	Invoke-Az provider register --namespace $provider --wait --output none | Out-Null
 }
 Write-Host "Deploying resources..." -ForegroundColor Yellow
-$json = Invoke-Az deployment group create `
-	--resource-group $ResourceGroup `
-	--name "satelite" `
-	--template-file $template `
-	--parameters name_prefix=$NamePrefix location=$Location relay_image=$image `
-	--query properties.outputs `
-	--output json
+
+# The client list is JSON, which az.cmd cannot take reliably on its command line, so it goes in a parameters file
+$parameters = New-TemporaryFile
+try
+{
+	@{
+		'$schema' = "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#"
+		contentVersion = "1.0.0.0"
+		parameters = @{ relay_clients = @{ value = $clients } }
+	} | ConvertTo-Json -Depth 5 | Set-Content -Path $parameters -Encoding utf8
+	$json = Invoke-Az deployment group create `
+		--resource-group $ResourceGroup `
+		--name "satelite" `
+		--template-file $template `
+		--parameters "@$parameters" `
+		--parameters name_prefix=$NamePrefix location=$Location relay_image=$image `
+		--query properties.outputs `
+		--output json
+}
+finally
+{
+	Remove-Item $parameters -ErrorAction SilentlyContinue
+}
 $outputs = $json | Out-String | ConvertFrom-Json
 
-# 4. Summary
+# 5. Summary
 Write-Host "`n=== Done ===" -ForegroundColor Green
 Write-Host "Relay URL: $($outputs.relay_url.value)"
-Write-Host "`nSet Protocol.Relay in src/CopilotSatelite.Core/Protocol.cs to this URL if it has changed." -ForegroundColor Cyan
+Write-Host "`nGrant each PC its own token with ./infra/relay-access.ps1 -Subscription '$Subscription' -Grant <name>," -ForegroundColor Cyan
+Write-Host "then enter the URL and token in that PC's tray menu under 'Relay settings…'." -ForegroundColor Cyan

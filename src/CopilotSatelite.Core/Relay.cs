@@ -4,7 +4,48 @@ using System.Text;
 
 namespace CopilotSatelite.Core;
 
-// Opens a byte pipe to another machine through the Copilot Satelite relay.
+// A relay this machine is allowed to use: where it is, and the token that the relay's operator issued to this machine.
+//
+// There is no built-in relay. Each user runs their own (see docs/relay-hosting.md) and gives each of their machines a
+// token. The token travels in the request headers, so it is only ever sent over TLS; plain ws is accepted for a relay
+// on this machine only, which is what tests use.
+public sealed record RelayEndpoint
+{
+	public RelayEndpoint(Uri url, string token)
+	{
+		// Validate here, at the one place an endpoint is made, so nothing downstream can send a token in the clear.
+		ArgumentNullException.ThrowIfNull(url);
+		ArgumentNullException.ThrowIfNull(token);
+		if (!url.IsAbsoluteUri)
+			throw new ArgumentException("The relay address must be an absolute wss:// address.", nameof(url));
+
+		var secure = url.Scheme == "wss" || (url.Scheme == "ws" && url.IsLoopback);
+		if (!secure)
+			throw new ArgumentException("The relay address must start with wss:// so its token is never sent unencrypted.", nameof(url));
+
+		token = token.Trim();
+		if (token.Length == 0 || token.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+			throw new ArgumentException("The relay token is empty or contains spaces.", nameof(token));
+
+		// A trailing slash makes the pipe path resolve under the relay's address rather than replace its last segment.
+		Url = url.AbsoluteUri.EndsWith('/') ? url : new Uri(url.AbsoluteUri + "/");
+		Token = token;
+	}
+
+	public Uri Url { get; }
+	public string Token { get; }
+
+	// Never print the token, even in diagnostics.
+	public override string ToString()
+	{
+		return Url.AbsoluteUri;
+	}
+}
+
+// The relay refused this machine's token: it was never issued, was mistyped, or has been revoked.
+public sealed class RelayRefusedException(Uri relay) : IOException($"The relay at {relay.Host} refused this machine's token. Ask the relay's owner for a new one, then enter it in Relay settings.");
+
+// Opens a byte pipe to another machine through a Copilot Satelite relay.
 //
 // The relay joins the two connections that present the same key and copies bytes between them. It is not trusted
 // with anything: the machines run the same pinned mutual TLS over the pipe that they run over a direct connection,
@@ -15,19 +56,31 @@ public static class RelayLink
 	public const string Joined = "joined";
 
 	// Connects to the relay under a pipe key and returns the pipe once the other end has also connected. Waits for as
-	// long as the relay holds a lone end; the caller decides whether to try again.
-	public static async Task<Stream> ConnectAsync(Uri relay, string key, CancellationToken cancel)
+	// long as the relay holds a lone end; the caller decides whether to try again. Throws RelayRefusedException when
+	// the relay does not accept the token.
+	public static async Task<Stream> ConnectAsync(RelayEndpoint relay, string key, CancellationToken cancel)
 	{
 		ArgumentNullException.ThrowIfNull(relay);
 		if (!Ids.IsHash(key))
 			throw new ArgumentException("A relay pipe key is the lowercase hex of a SHA-256 hash.", nameof(key));
 
-		// Connect under the key. The key is in the path so the relay can refuse a malformed one before upgrading.
+		// Connect under the key, presenting this machine's token. The key is in the path so the relay can refuse a
+		// malformed one before upgrading. The response status is collected so a refused token can be told apart
+		// from a relay that is simply unreachable.
 		var socket = new ClientWebSocket();
 		try
 		{
 			socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
-			await socket.ConnectAsync(new Uri(relay, $"v1/pipe/{key}"), cancel).ConfigureAwait(false);
+			socket.Options.CollectHttpResponseDetails = true;
+			socket.Options.SetRequestHeader("Authorization", $"Bearer {relay.Token}");
+			try
+			{
+				await socket.ConnectAsync(new Uri(relay.Url, $"v1/pipe/{key}"), cancel).ConfigureAwait(false);
+			}
+			catch (WebSocketException) when (socket.HttpStatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+			{
+				throw new RelayRefusedException(relay.Url);
+			}
 
 			// Wait for the joined notice. A close instead means the relay gave up waiting for the other end.
 			var buffer = new byte[64];
@@ -45,7 +98,7 @@ public static class RelayLink
 	}
 }
 
-// The code one person reads off one screen and types into the other to pair two machines through the relay.
+// The code one person reads off one screen and types into the other to pair two machines, directly or through a relay.
 //
 // The code only decides which two connections the relay joins. It does not authenticate either machine: the
 // six-digit comparison that follows does that, and a machine in the middle, including the relay, produces numbers

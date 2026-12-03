@@ -8,6 +8,7 @@ internal sealed class TrayShell : IDisposable
 {
 	private readonly NotifyIcon m_icon;
 	private readonly MachineStore m_store;
+	private readonly RelayStore m_relay_store;
 	private readonly MachineIdentity m_identity;
 	private readonly BridgeService m_bridge;
 	private readonly CopilotSessionNames m_session_names;
@@ -24,6 +25,7 @@ internal sealed class TrayShell : IDisposable
 		m_store = new MachineStore(Folder());
 		m_identity = m_store.LoadOrCreate();
 		m_peers = [.. m_store.LoadPeers()];
+		m_relay_store = new RelayStore(Folder());
 		m_session_names = new CopilotSessionNames(Path.Combine(
 			Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
 			".copilot",
@@ -31,7 +33,7 @@ internal sealed class TrayShell : IDisposable
 
 		// The bridge runs inside this process, so it starts when the icon appears and dies with it. A machine
 		// that is not running its tray application is simply a machine that is not available.
-		m_bridge = new BridgeService(m_identity, new Store(Path.Combine(Folder(), "bridge.db")), m_peers, PipeName);
+		m_bridge = new BridgeService(m_identity, new Store(Path.Combine(Folder(), "bridge.db")), m_peers, PipeName, relay: LoadRelay());
 		m_bridge.PresenceChanged += On_presence_changed;
 		m_bridge.SessionsChanged += On_sessions_changed;
 		_ = m_bridge.RunAsync(m_running.Token);
@@ -72,6 +74,21 @@ internal sealed class TrayShell : IDisposable
 	public static string Folder()
 	{
 		return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CopilotSatelite");
+	}
+
+	// The relay this user has set up, if any. Unreadable settings are reported and treated as none, so the tray still starts
+	// and the person can enter them again.
+	private RelayEndpoint? LoadRelay()
+	{
+		try
+		{
+			return m_relay_store.Load();
+		}
+		catch (MachineStoreException error)
+		{
+			MessageBox.Show($"The relay settings could not be read, so no relay will be used until they are entered again.\n\n{error.Message}", "Copilot Satelite", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			return null;
+		}
 	}
 
 	public void Dispose()
@@ -366,6 +383,13 @@ internal sealed class TrayShell : IDisposable
 					menu.Items.Add(entry);
 					break;
 				}
+				case ETrayItemKind.RelaySettings:
+				{
+					var entry = new ToolStripMenuItem(item.Text) { Enabled = item.Enabled };
+					entry.Click += (_, _) => RelaySettings();
+					menu.Items.Add(entry);
+					break;
+				}
 				case ETrayItemKind.Quit:
 				{
 					var entry = new ToolStripMenuItem(item.Text) { Enabled = item.Enabled };
@@ -434,7 +458,7 @@ internal sealed class TrayShell : IDisposable
 		m_adding = true;
 		try
 		{
-			using var window = new AddMachineForm(m_identity, Protocol.Relay);
+			using var window = new AddMachineForm(m_identity, m_bridge.Relay);
 			window.ShowDialog();
 
 			// The window reports what was agreed rather than writing it, so that the decision to keep a machine
@@ -446,6 +470,25 @@ internal sealed class TrayShell : IDisposable
 		{
 			m_adding = false;
 			Rebuild();
+		}
+	}
+
+	// Lets the user set or clear their own relay. The new setting is saved first and then handed to the running bridge,
+	// so what is used and what is remembered never disagree.
+	private void RelaySettings()
+	{
+		using var window = new RelayForm(m_bridge.Relay);
+		if (window.ShowDialog() != DialogResult.OK)
+			return;
+
+		try
+		{
+			m_relay_store.Save(window.Chosen);
+			m_bridge.Relay = window.Chosen;
+		}
+		catch (Exception error) when (error is MachineStoreException or IOException or UnauthorizedAccessException)
+		{
+			MessageBox.Show($"The relay settings could not be saved.\n\n{error.Message}", "Copilot Satelite", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 		}
 	}
 

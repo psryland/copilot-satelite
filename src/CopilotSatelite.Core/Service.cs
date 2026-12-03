@@ -21,7 +21,7 @@ public sealed class BridgeService : IDisposable
 	private readonly BridgeHost m_host;
 	private readonly LocalEndpoint m_endpoint;
 	private readonly INetwork m_network;
-	private readonly Uri m_relay;
+	private volatile RelayEndpoint? m_relay;
 	private readonly TimeProvider m_time;
 	private readonly Dictionary<string, EPeerPresence> m_presence = [];
 	private readonly Lock m_lock = new();
@@ -33,7 +33,24 @@ public sealed class BridgeService : IDisposable
 	// makes straight after browsing offers does not have to wait for the relay again.
 	public static readonly TimeSpan WantedFor = TimeSpan.FromMinutes(2);
 
-	public BridgeService(MachineIdentity identity, Store store, IEnumerable<PairedPeer> peers, string pipe_name, int port = Protocol.PeerPort, INetwork? network = null, Uri? relay = null, TimeProvider? time = null)
+	// How long the relay is left alone after it refuses this machine's token, unless the relay settings change.
+	public static readonly TimeSpan RefusedBackoff = TimeSpan.FromMinutes(10);
+
+	// The relay used to reach paired machines on other networks, or null to use direct links only. Changing it takes
+	// effect at the next relay attempt; a link already open through the old relay stays open until it ends.
+	public RelayEndpoint? Relay
+	{
+		get
+		{
+			return m_relay;
+		}
+		set
+		{
+			m_relay = value;
+		}
+	}
+
+	public BridgeService(MachineIdentity identity, Store store, IEnumerable<PairedPeer> peers, string pipe_name, int port = Protocol.PeerPort, INetwork? network = null, RelayEndpoint? relay = null, TimeProvider? time = null)
 	{
 		ArgumentNullException.ThrowIfNull(identity);
 		ArgumentNullException.ThrowIfNull(store);
@@ -43,7 +60,7 @@ public sealed class BridgeService : IDisposable
 		m_store = store;
 		m_grants = new GrantBook(store);
 		m_network = network ?? new SystemNetwork();
-		m_relay = relay ?? Protocol.Relay;
+		m_relay = relay;
 		m_time = time ?? TimeProvider.System;
 		m_peers = [.. peers];
 		m_router = new PeerRouter(store, m_grants, identity.DeviceId);
@@ -333,15 +350,17 @@ public sealed class BridgeService : IDisposable
 	}
 
 	// Meets the paired machine through the relay while there is a reason to. Machines on different networks cannot
-	// reach each other's ports, so this is how they connect. It runs only on demand, so an idle machine holds no
-	// connection to the relay. Direct links still win when both exist, see PeerRouter.Rank.
+	// reach each other's ports, so this is how they connect. It runs only on demand and only when a relay is
+	// configured, so an idle machine holds no connection to the relay. Direct links still win when both exist, see
+	// PeerRouter.Rank.
 	private async Task RelayAsync(CancellationToken cancel)
 	{
 		while (!cancel.IsCancellationRequested)
 		{
 			// Check about once a second for a reason to use the relay.
+			var relay = m_relay;
 			var peer = Paired().OrderBy(p => p.DeviceId, StringComparer.Ordinal).FirstOrDefault();
-			if (peer is null || m_router.Connected || !RelayWanted())
+			if (relay is null || peer is null || m_router.Connected || !RelayWanted())
 			{
 				await Task.Delay(TimeSpan.FromSeconds(1), m_time, cancel).ConfigureAwait(false);
 				continue;
@@ -349,7 +368,13 @@ public sealed class BridgeService : IDisposable
 
 			try
 			{
-				await RelayOnceAsync(peer, cancel).ConfigureAwait(false);
+				await RelayOnceAsync(relay, peer, cancel).ConfigureAwait(false);
+			}
+			catch (RelayRefusedException) when (!cancel.IsCancellationRequested)
+			{
+				// A refused token will stay refused until someone enters a new one, which replaces the relay and ends
+				// this wait early. Retrying sooner would only add refused requests to the relay owner's bill.
+				await WaitForRelayChangeAsync(relay, RefusedBackoff, cancel).ConfigureAwait(false);
 			}
 			catch (Exception) when (!cancel.IsCancellationRequested)
 			{
@@ -360,14 +385,23 @@ public sealed class BridgeService : IDisposable
 		}
 	}
 
-	private async Task RelayOnceAsync(PairedPeer peer, CancellationToken cancel)
+	// Waits until the configured relay is replaced or the time runs out.
+	private async Task WaitForRelayChangeAsync(RelayEndpoint relay, TimeSpan limit, CancellationToken cancel)
+	{
+		// Polling once a second is enough for a settings change made by a person.
+		var until = m_time.GetUtcNow() + limit;
+		while (ReferenceEquals(m_relay, relay) && m_time.GetUtcNow() < until)
+			await Task.Delay(TimeSpan.FromSeconds(1), m_time, cancel).ConfigureAwait(false);
+	}
+
+	private async Task RelayOnceAsync(RelayEndpoint relay, PairedPeer peer, CancellationToken cancel)
 	{
 		// Wait a bounded time for the other machine, so a change of plan, such as a direct link appearing, is noticed.
 		Stream pipe;
 		using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancel))
 		{
 			waiting.CancelAfter(TimeSpan.FromSeconds(60));
-			pipe = await RelayLink.ConnectAsync(m_relay, peer.RelayKey, waiting.Token).ConfigureAwait(false);
+			pipe = await RelayLink.ConnectAsync(relay, peer.RelayKey, waiting.Token).ConfigureAwait(false);
 		}
 
 		// Run the same pinned mutual TLS as a direct link, so the relay carries only ciphertext. The lower device id

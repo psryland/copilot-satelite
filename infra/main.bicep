@@ -7,6 +7,8 @@
 //
 // The relay only joins two WebSockets that name the same pipe and copies bytes between them. The bridges run TLS with pinned
 // certificates inside that pipe, so the relay never sees plain text and cannot pose as either PC.
+// The relay is private: it refuses every request except /healthz unless it carries a bearer token whose SHA-256 hash is listed
+// in the relay-clients secret. Manage that list with infra/relay-access.ps1; see docs/relay-hosting.md.
 // The relay image is a public GitHub Container Registry package built by .github/workflows/relay-image.yml, so no registry is deployed here.
 
 targetScope = 'resourceGroup'
@@ -21,6 +23,10 @@ param location string = resourceGroup().location
 
 @description('Public relay image reference, pinned by digest so each new image starts a new revision, e.g. "ghcr.io/psryland/copilot-satelite-relay@sha256:..."')
 param relay_image string
+
+@description('JSON object mapping each authorized client name to the SHA-256 hash (64 hex digits) of its token. "{}" refuses everyone.')
+@secure()
+param relay_clients string = '{}'
 
 resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
 	name: '${name_prefix}-logs'
@@ -67,12 +73,26 @@ resource relay 'Microsoft.App/containerApps@2024-03-01' = {
 				transport: 'auto'
 				allowInsecure: false
 			}
+
+			// Only token hashes are stored, so reading this secret does not reveal any client's token
+			secrets: [
+				{
+					name: 'relay-clients'
+					value: relay_clients
+				}
+			]
 		}
 		template: {
 			containers: [
 				{
 					name: 'relay'
 					image: relay_image
+					env: [
+						{
+							name: 'RELAY_CLIENTS'
+							secretRef: 'relay-clients'
+						}
+					]
 					resources: {
 						cpu: json('0.25')
 						memory: '0.5Gi'
@@ -120,5 +140,5 @@ resource relay 'Microsoft.App/containerApps@2024-03-01' = {
 	}
 }
 
-@description('Relay WebSocket URL to compile into the bridge as Protocol.Relay')
+@description('Relay WebSocket URL to enter in each PC\'s Relay settings')
 output relay_url string = 'wss://${relay.properties.configuration.ingress.fqdn}/'

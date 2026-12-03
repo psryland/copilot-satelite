@@ -18,6 +18,7 @@ public enum ETrayItemKind
 	Heading,
 	Peer,
 	AddMachine,
+	RelaySettings,
 	SharedSession,
 	ShareSession,
 	ConnectSession,
@@ -63,6 +64,7 @@ public static class TrayMenu
 	public const string NoSessionsText = "No sessions connected";
 	public const string AllSessionsSharedText = "All connected sessions are already shared";
 	public const string NoMachineToShareWithText = "Add a machine before sharing a session";
+	public const string RelayText = "Relay settings…";
 	public const string QuitText = "Quit";
 
 	// Windows silently truncates a longer tray tip. Nothing of variable length goes into the tip, so it stays
@@ -116,6 +118,9 @@ public static class TrayMenu
 		// Offering to add a second machine while one is already being added would start a competing
 		// announcement, so the row reports the flow instead of restarting it.
 		items.Add(new TrayItem(ETrayItemKind.AddMachine, state.Adding ? AddingText : AddText, !state.Adding));
+
+		// The relay is only for machines on other networks, so its settings sit with adding machines rather than up front.
+		items.Add(new TrayItem(ETrayItemKind.RelaySettings, RelayText, !state.Adding));
 		items.Add(new TrayItem(ETrayItemKind.Quit, QuitText));
 		return items;
 	}

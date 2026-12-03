@@ -1,4 +1,4 @@
-using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.Extensions.Logging;
 
 namespace CopilotSatelite.Relay;
 
@@ -8,29 +8,28 @@ public static class RelayApp
 	// The versioned route both ends connect to, followed by the pipe key.
 	public const string PipePath = "/v1/pipe/{key}";
 
-	public static WebApplication Create(string[] args, RelayLimits? limits = null)
+	// Builds the relay. Only the clients in the access list can open a pipe; with an empty list nobody can.
+	public static WebApplication Create(string[] args, RelayAccess access, RelayLimits? limits = null)
 	{
 		// All state is in memory, so the relay must run as a single instance.
+		ArgumentNullException.ThrowIfNull(access);
 		var builder = WebApplication.CreateBuilder(args);
 		builder.Services.AddSingleton(TimeProvider.System);
+		builder.Services.AddSingleton(access);
 		builder.Services.AddSingleton(limits ?? new RelayLimits());
 		builder.Services.AddSingleton<Switchboard>();
-		builder.Services.Configure<ForwardedHeadersOptions>(options =>
-		{
-			// In Azure Container Apps the container is reachable only through the platform ingress, which appends the
-			// client address to X-Forwarded-For. A limit of one takes only that right-most entry, so a client cannot
-			// choose its own address. The ingress has no fixed address, so the known proxy lists are cleared.
-			options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-			options.ForwardLimit = 1;
-			options.KnownIPNetworks.Clear();
-			options.KnownProxies.Clear();
-		});
+
+		// Per-request framework logging is turned down because every log line is stored and billed, and a stream of
+		// refused requests would otherwise turn into a stream of log charges.
+		builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
 		var app = builder.Build();
 
-		// Forwarded headers are honoured only behind the Container Apps ingress, which sets CONTAINER_APP_NAME.
-		// Anywhere else the header could come from a client and would let it escape the per-address limit.
-		if (Environment.GetEnvironmentVariable("CONTAINER_APP_NAME") is { Length: > 0 })
-			app.UseForwardedHeaders();
+		// Say once how many clients are allowed, so an operator can see at a glance that a relay is closed.
+		var log = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Relay");
+		if (access.Count == 0)
+			log.LogWarning("No clients are configured in {Variable}; every connection will be refused.", RelayAccess.Variable);
+		else
+			log.LogInformation("{Count} client(s) may use this relay.", access.Count);
 
 		// Keep-alive pings stop idle pipes being cut by network middleboxes. There is no pong timeout, because a
 		// waiting end is not being read and would miss its pongs; the wait limit bounds an abandoned end instead.
@@ -39,10 +38,20 @@ public static class RelayApp
 			KeepAliveInterval = TimeSpan.FromSeconds(20),
 		});
 
-		app.MapGet("/", () => "Copilot Satelite relay");
+		// The health check reveals nothing but that the relay is running, so it needs no token.
 		app.MapGet("/healthz", () => "ok");
 		app.Map(PipePath, async (HttpContext context, string key, Switchboard switchboard) =>
 		{
+			// The token is checked before anything else, so a client without one learns nothing about the relay and
+			// never reaches the switchboard: it cannot wait at a pipe, discover a partner, or have bytes carried.
+			var client = access.Authenticate(context.Request.Headers.Authorization);
+			if (client is null)
+			{
+				context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+				context.Response.Headers.WWWAuthenticate = "Bearer";
+				return;
+			}
+
 			// Only well-formed WebSocket upgrades are served.
 			if (!context.WebSockets.IsWebSocketRequest || !Switchboard.IsKey(key))
 			{
@@ -50,9 +59,8 @@ public static class RelayApp
 				return;
 			}
 
-			// Refuse before accepting when this address or the relay is full.
-			var address = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-			if (!switchboard.TryOpen(address))
+			// Refuse before accepting when this client or the relay is full.
+			if (!switchboard.TryOpen(client))
 			{
 				context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
 				return;
@@ -66,7 +74,7 @@ public static class RelayApp
 			}
 			finally
 			{
-				switchboard.Closed(address);
+				switchboard.Closed(client);
 			}
 		});
 

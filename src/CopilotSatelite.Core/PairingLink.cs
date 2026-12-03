@@ -1,4 +1,5 @@
 using System.Net.Security;
+using System.Net.Sockets;
 
 namespace CopilotSatelite.Core;
 
@@ -32,29 +33,135 @@ public sealed class PairingAttempt(PairingConversation conversation, Stream stre
 // Opens the connection a pairing ceremony runs over. Both directions are here together so the two ends cannot
 // drift into using different rules for what may be accepted while pairing.
 //
-// Pairing always goes through the relay, keyed by a session code that one machine shows and the other's user types.
-// The code only brings the two connections together; the six-digit comparison inside the TLS is what proves the two
-// machines are talking to each other and not to the relay or anyone else.
+// Two machines meet by a session code that one machine shows and the other's user types. They meet either directly,
+// when the user also types the showing machine's name or address on the same network, or through a relay that both
+// machines are allowed to use. The code only brings the two connections together; the six-digit comparison inside
+// the TLS is what proves the two machines are talking to each other and not to the relay or anyone else.
 public static class PairingLink
 {
 	// The TLS server name used over a relay pipe. It only affects the handshake's server name indication, because
 	// the peer's certificate is judged by the people comparing codes, not by its name.
 	private const string PipeHost = "copilot-satelite";
 
-	// Waits at the relay for the machine whose user types this code, then starts the ceremony with it.
-	public static async Task<PairingAttempt> HostAsync(MachineIdentity self, Uri relay, string code, CancellationToken cancel)
+	// How long to wait after a relay attempt fails before trying again while hosting.
+	private static readonly TimeSpan RelayRetry = TimeSpan.FromSeconds(3);
+
+	// Waits for the machine whose user types this code, directly on the listener and through the relay, whichever are
+	// given, then starts the ceremony with the first to arrive. Relay problems are passed to relay_problem and the
+	// direct wait carries on; a refused relay token stops the relay wait for good.
+	public static async Task<PairingAttempt> HostAsync(MachineIdentity self, string code, PairingListener? listener, RelayEndpoint? relay, Action<Exception>? relay_problem, CancellationToken cancel)
 	{
 		// The machine showing the code takes the TLS server role so the two ends never both try to be servers.
-		var pipe = await RelayLink.ConnectAsync(relay, PairingCode.PipeKey(code), cancel).ConfigureAwait(false);
-		return await AnswerAsync(self, pipe, cancel).ConfigureAwait(false);
+		if (listener is null && relay is null)
+			throw new ArgumentException("Hosting a pairing needs a listener, a relay, or both.");
+
+		var transport = await FirstTransportAsync(code, listener, relay, relay_problem, cancel).ConfigureAwait(false);
+		return await AnswerAsync(self, transport, cancel).ConfigureAwait(false);
 	}
 
 	// Meets the machine showing this code at the relay, then starts the ceremony with it.
-	public static async Task<PairingAttempt> JoinAsync(MachineIdentity self, Uri relay, string code, CancellationToken cancel)
+	public static async Task<PairingAttempt> JoinAsync(MachineIdentity self, RelayEndpoint relay, string code, CancellationToken cancel)
 	{
 		// The machine typing the code takes the TLS client role.
 		var pipe = await RelayLink.ConnectAsync(relay, PairingCode.PipeKey(code), cancel).ConfigureAwait(false);
 		return await DialAsync(self, pipe, cancel).ConfigureAwait(false);
+	}
+
+	// Connects straight to the machine showing this code, by name or address on the same network, then starts the
+	// ceremony with it. No relay is involved.
+	public static async Task<PairingAttempt> JoinDirectAsync(MachineIdentity self, string host, int port, string code, CancellationToken cancel)
+	{
+		// The connection opens with the code's key so the showing machine can drop anyone who does not know the code
+		// before spending a handshake on them. The machine typing the code takes the TLS client role.
+		ArgumentException.ThrowIfNullOrWhiteSpace(host);
+		var client = new TcpClient();
+		try
+		{
+			await client.ConnectAsync(host.Trim(), port, cancel).ConfigureAwait(false);
+			var stream = client.GetStream();
+			await stream.WriteAsync(PairingListener.Preface(code), cancel).ConfigureAwait(false);
+			return await DialAsync(self, stream, cancel).ConfigureAwait(false);
+		}
+		catch (Exception)
+		{
+			client.Dispose();
+			throw;
+		}
+	}
+
+	// Races the direct listener against the relay and returns the first transport to connect. The loser is cancelled,
+	// and if it connected anyway in the meantime, that connection is closed.
+	private static async Task<Stream> FirstTransportAsync(string code, PairingListener? listener, RelayEndpoint? relay, Action<Exception>? relay_problem, CancellationToken cancel)
+	{
+		// Start whichever ways in are available.
+		using var racing = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+		var waits = new List<Task<Stream>>();
+		Task<Stream>? winner = null;
+		if (listener is not null)
+			waits.Add(listener.AcceptAsync(code, racing.Token));
+		if (relay is not null)
+			waits.Add(WaitAtRelayAsync(relay, code, relay_problem, racing.Token));
+
+		try
+		{
+			// Take the first success. A wait that ends in failure leaves the others running, unless all have failed.
+			var pending = new List<Task<Stream>>(waits);
+			while (true)
+			{
+				var done = await Task.WhenAny(pending).ConfigureAwait(false);
+				if (done.IsCompletedSuccessfully)
+				{
+					winner = done;
+					return done.Result;
+				}
+
+				pending.Remove(done);
+				if (pending.Count == 0)
+					return await done.ConfigureAwait(false);
+			}
+		}
+		finally
+		{
+			// Stop the losers, and close any that connected at the same moment so their other end is not left waiting.
+			racing.Cancel();
+			foreach (var wait in waits.Where(w => w != winner))
+			{
+				try
+				{
+					await (await wait.ConfigureAwait(false)).DisposeAsync().ConfigureAwait(false);
+				}
+				catch (Exception)
+				{
+				}
+			}
+		}
+	}
+
+	// Waits at the relay under the code until the other machine arrives, reconnecting each time the relay gives up on
+	// a lone wait. Problems are reported and retried, except a refused token, which will not fix itself.
+	private static async Task<Stream> WaitAtRelayAsync(RelayEndpoint relay, string code, Action<Exception>? relay_problem, CancellationToken cancel)
+	{
+		var key = PairingCode.PipeKey(code);
+		while (true)
+		{
+			// A lone wait ending is normal and not reported; anything else is worth telling the user about.
+			try
+			{
+				return await RelayLink.ConnectAsync(relay, key, cancel).ConfigureAwait(false);
+			}
+			catch (RelayRefusedException error)
+			{
+				relay_problem?.Invoke(error);
+				throw;
+			}
+			catch (Exception error) when (!cancel.IsCancellationRequested)
+			{
+				if (error is not IOException)
+					relay_problem?.Invoke(error);
+			}
+
+			await Task.Delay(RelayRetry, cancel).ConfigureAwait(false);
+		}
 	}
 
 	// Runs the client end of the pairing handshake over a transport the caller opened. Takes ownership of it.

@@ -98,13 +98,28 @@ Pairing is done once, by a person at each machine, or one person moving between 
 
 1. On both machines right-click the tray icon and choose **Add a machine…**. Each window shows a
    session code such as `K7PM-2XQA`.
-2. Type the code shown on one machine into the other machine's window and choose **Pair PCs**.
-   Case, spaces and dashes do not matter.
-3. Both machines show a six-digit number. Choose **Yes** on each only if the numbers match.
+2. In the other machine's window, type that code. Case, spaces and dashes do not matter.
+3. On one network, also type the first machine's name (as shown in its tray menu, for example
+   `DESKTOP-ABC123`) or its IP address. On different networks, leave the name empty; both machines
+   must have your relay set in **Relay settings…** first (see below).
+4. Choose **Pair PCs**. Both machines show a six-digit number. Choose **Yes** on each only if the
+   numbers match.
 
-The machines meet through the relay for this, so they do not need to be on the same network. The
-code only tells the relay which two connections to join; the six-digit numbers are what prove each
-machine is talking to the other and not to something in between.
+On one network the machines meet directly: the window that shows the code listens on TCP port
+**47612** only while it is open. Across networks they meet through your relay. Either way the code
+only says which two connections belong together; the six-digit numbers are what prove each machine
+is talking to the other and not to something in between.
+
+## Using a relay across networks
+
+Satelite has no built-in relay. To connect machines on different networks, deploy your own into
+your Azure subscription and grant each machine a token; see [relay-hosting.md](relay-hosting.md).
+Then, on each machine, right-click the tray icon, choose **Relay settings…**, and enter the relay
+URL (`wss://…/`) and that machine's token. The token is stored encrypted for your Windows user
+(DPAPI) in `%LOCALAPPDATA%\CopilotSatelite\relay.json`. To stop using a relay, clear the URL.
+
+If the relay refuses a machine's token, the tray says so and stops asking the relay for ten minutes
+or until the relay settings change. It never falls back to any other relay.
 
 Pairing again with a machine that was paired by an earlier version is required after upgrading to
 0.7, because the older pairing records do not contain a relay address.
@@ -183,9 +198,9 @@ left alone.
 ## Requirements
 
 - Windows, 64-bit. The package is self-contained, so no .NET installation is needed.
-- Outbound HTTPS (port 443) to the relay, for pairing and for machines on different networks.
-- Optional, for a faster direct link when both machines are on one network: TCP port **47611**
-  reachable between them.
+- On one network: TCP port **47611** (links) and **47612** (pairing, only while an add-a-machine
+  window is open) reachable between the machines.
+- On different networks: your own relay, and outbound HTTPS (port 443) to it.
 - The Copilot desktop application, for the sessions the bridge connects.
 - Node.js, for the session extension. The extension has no third-party dependencies, so there is
   nothing to install for it.
@@ -194,16 +209,20 @@ left alone.
 
 **Pairing never starts.** Both applications must be running and showing the add-a-machine window,
 and the code must be typed into the *other* machine's window. A code is only valid while the window
-that shows it is open. Both machines need outbound HTTPS to the relay; a proxy or firewall that
-blocks WebSockets will prevent it.
+that shows it is open. On one network, check the name or address typed and that Windows Firewall
+allows `CopilotSatelite.exe` on private networks (port 47612). Through a relay, both machines need
+outbound HTTPS to it, a granted token in **Relay settings…**, and no proxy that blocks WebSockets.
+
+**"Your relay refused this PC's token."** The token was never granted, was revoked, or was typed
+wrongly. Grant the machine again with `relay-access.ps1 -Grant <name>` and enter the new token.
 
 **The six-digit numbers differ.** Something other than the two machines took part, and you should
 not continue. Choose **No** and try again with a fresh code.
 
-**Paired, but nothing connects.** On one network the lower identifier dials the other on port
-47611; Windows Firewall prompts for permission the first time the application listens — if that
+**Paired, but nothing connects.** On one network each machine dials the other on port 47611, and
+one direction getting through is enough; Windows Firewall prompts for permission the first time the application listens — if that
 prompt was dismissed, allow `CopilotSatelite.exe` for private networks in **Windows Defender
-Firewall > Allow an app**. Across networks the machines meet through the relay, but only while
+Firewall > Allow an app**. Across networks the machines meet through your relay, but only while
 something is shared, bound, or was asked for in the last two minutes, so an idle pair shows as not
 connected. The first relayed connection after a quiet period can take several seconds while the
 relay starts.

@@ -6,14 +6,15 @@ namespace CopilotSatelite.Relay;
 //
 // The relay never interprets what it carries. Both machines run mutual TLS end to end over the pipe, so the relay
 // sees only ciphertext and cannot impersonate either machine: the certificates are pinned at pairing. The key only
-// decides which two connections meet. A stranger who guessed a key could at most occupy a pipe, not read from it.
+// decides which two connections meet. Only authorized clients reach the switchboard, and one that guessed a key could
+// at most occupy a pipe, not read from it.
 public sealed class Switchboard(RelayLimits limits, TimeProvider time)
 {
 	// Sent as one text message to both ends once they have met. Everything after it is binary pipe data.
 	public const string Joined = "joined";
 
 	private readonly Dictionary<string, End> m_waiting = new(StringComparer.Ordinal);
-	private readonly Dictionary<string, int> m_per_address = new(StringComparer.Ordinal);
+	private readonly Dictionary<string, int> m_per_client = new(StringComparer.Ordinal);
 	private readonly Lock m_lock = new();
 	private int m_connections;
 
@@ -34,33 +35,33 @@ public sealed class Switchboard(RelayLimits limits, TimeProvider time)
 		return key is { Length: 64 } && key.All(char.IsAsciiHexDigitLower);
 	}
 
-	// Reserves a connection slot for an address, or refuses when the address or the relay is full.
-	public bool TryOpen(string address)
+	// Reserves a connection slot for a client, or refuses when the client or the relay is full.
+	public bool TryOpen(string client)
 	{
 		// Both bounds are checked together so a refused connection changes nothing.
 		lock (m_lock)
 		{
-			var held = m_per_address.GetValueOrDefault(address);
-			if (held >= limits.ConnectionsPerAddress || m_connections >= limits.MaxConnections)
+			var held = m_per_client.GetValueOrDefault(client);
+			if (held >= limits.ConnectionsPerClient || m_connections >= limits.MaxConnections)
 				return false;
 
-			m_per_address[address] = held + 1;
+			m_per_client[client] = held + 1;
 			++m_connections;
 			return true;
 		}
 	}
 
 	// Releases a slot reserved by TryOpen.
-	public void Closed(string address)
+	public void Closed(string client)
 	{
-		// Empty entries are removed so the table only holds addresses with live connections.
+		// Empty entries are removed so the table only holds clients with live connections.
 		lock (m_lock)
 		{
-			var held = m_per_address.GetValueOrDefault(address) - 1;
+			var held = m_per_client.GetValueOrDefault(client) - 1;
 			if (held <= 0)
-				m_per_address.Remove(address);
+				m_per_client.Remove(client);
 			else
-				m_per_address[address] = held;
+				m_per_client[client] = held;
 
 			--m_connections;
 		}

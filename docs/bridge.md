@@ -266,14 +266,19 @@ peer resume exchange — and it is invisible in tests that do not put a second f
 ## Adding a machine
 
 A machine is added by two people at once, or one person at both. Both open the add-a-machine
-window, and each window shows a fresh session code. Typing one machine's code into the other makes
-both connect to the relay under a pipe key hashed from that code; the machine that shows the code
-is the TLS server and the one that typed it is the client. Each screen then shows a six-digit
+window, and each window shows a fresh session code. Typing one machine's code into the other
+brings the two together under a pipe key hashed from that code, in one of two ways. On one network
+the typing machine connects directly to the other's name or address on TCP 47612 and opens with
+the pipe key; the window that shows the code listens on that port only while it is open, and drops
+any connection that does not open with its own code's key. Across networks both connect to the
+user's relay under the pipe key. A showing window waits both ways at once and pairs over whichever
+is joined first. The machine that shows the code is the TLS server and the one that typed it is the
+client. Each screen then shows a six-digit
 code and each person answers for their own machine. A single refusal settles the attempt, so the
 refusing side does not wait for an answer that a machine which has already hung up will never send.
 
 The session code is not a secret and authenticates nothing. It only decides which two connections
-the relay joins. A stranger who guesses one can start a pairing, which the two people then refuse
+are joined. A stranger who guesses one can start a pairing, which the two people then refuse
 because the numbers do not match.
 
 The six-digit code is derived from both certificates and both nonces, sorted so the two ends agree
@@ -287,8 +292,8 @@ Both machines also record a relay key for the pair, hashed from the two nonces. 
 only inside the pairing TLS, so the relay, and anyone who saw the session code, cannot compute it.
 
 This is the one moment an unknown certificate is accepted, and it is bounded: a machine accepts an
-unknown certificate only on the pipe of a code its own window is showing, and only while that
-window is open. A machine that is not being added is not reachable this way.
+unknown certificate only on a connection that opened with the key of a code its own window is
+showing, and only while that window is open. A machine that is not being added is not reachable this way.
 
 ## Remembering machines
 
@@ -322,10 +327,11 @@ The listening port is opened only once at least one machine is paired. An applic
 never paired is not reachable at all, which is a smaller thing to explain to a firewall and a
 smaller thing to get wrong.
 
-Only the machine with the lower identifier dials; the other waits. Both ends work this out from
-the same two identifiers, so they cannot both wait and cannot both dial. It also means only one
-machine is connected at a time even when several are paired, which matches a desktop and a laptop
-and is a stated limit rather than an oversight.
+Each machine dials one paired machine: the one with the lowest identifier, so that when several
+are paired both ends make the same choice. Both directions are tried, so one getting through is
+enough; when both do, the ranking described under the relay keeps the same link at both ends. Only
+one machine is connected at a time even when several are paired, which matches a desktop and a
+laptop and is a stated limit rather than an oversight.
 
 Forgetting a machine drops its connection there and then. Withdrawing trust only decides the next
 handshake, so a machine that is already connected would otherwise keep talking until it chose to
@@ -333,17 +339,35 @@ hang up.
 
 ## The relay
 
-Machines on different networks cannot reach each other's ports, so they meet through the relay: a
-small service that joins the two WebSockets presenting the same pipe key and copies bytes between
+Machines on different networks cannot reach each other's ports, so they can meet through a relay:
+a small service that joins the two WebSockets presenting the same pipe key and copies bytes between
 them. It is trusted with nothing. The machines run the same pinned mutual TLS through the pipe that
 they run over a direct connection, so the relay carries only ciphertext and cannot pose as either
 machine. The lower device identifier takes the TLS client role so the two ends never both wait to
 be called.
 
+There is no built-in relay. Each user deploys their own and enters its URL and a token in the tray's
+relay settings; with none set, machines on different networks simply do not connect, and nothing
+ever falls back to someone else's relay. The token is stored encrypted for the Windows user with
+DPAPI.
+
+The relay is private. It refuses every request except its health check with 401 unless the request
+carries a bearer token whose SHA-256 hash is in its client list, and an empty list refuses
+everyone. This check comes before anything else, so a client without a token cannot wait at a
+pipe, learn whether a pipe is waiting, or have bytes carried. The relay stores only hashes, so its
+configuration cannot be used to connect, and each machine has its own token so one can be revoked
+without the others. A machine whose token is refused reports it and stops asking that relay until
+ten minutes pass or its settings change, rather than retrying into a wall. Deployment, granting and
+revoking are in [relay-hosting.md](relay-hosting.md).
+
+Authentication controls who can use the relay, not who can reach it. The relay's address is public,
+so refused requests still arrive and are still handled by Azure; see the cost section in
+relay-hosting.md.
+
 The relay is used on demand: while something is shared with the paired machine, while a binding
 is active, or for two minutes after a request needed the paired machine. An idle machine therefore
-holds no connection to the relay, and the relay, which scales to zero, costs nothing while nobody
-uses it. A request that finds no link asks for one and waits briefly for it, instead of failing at
+holds no connection to the relay, and the relay, which scales to zero, uses no compute while nobody
+sends it requests. A request that finds no link asks for one and waits briefly for it, instead of failing at
 once.
 
 When two links exist, both machines keep the same one. A direct link dialled by the lower
@@ -352,7 +376,7 @@ replaces the current one only if it ranks strictly higher. Dialling continues wh
 is up, so a pair that meets through the relay moves to a direct link as soon as one becomes
 possible.
 
-The relay holds lone ends for a bounded time, limits connections per address, and keeps everything
+The relay holds lone ends for a bounded time, limits connections per authorized client, and keeps everything
 in memory. It runs as a single replica, because two replicas could hold the two ends of one pipe
 in processes that cannot see each other.
 

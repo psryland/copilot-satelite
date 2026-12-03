@@ -106,6 +106,17 @@ public class TrayMenuTests
 		Assert.Equal(TrayMenu.AddingText, add.Text);
 	}
 
+	// Changing the relay mid-pairing would pull the ground out from under the open window, so it waits until the window closes.
+	[Fact]
+	public void relay_settings_wait_until_adding_a_machine_is_finished()
+	{
+		var idle = Assert.Single(TrayMenu.Build(State("desktop")), i => i.Kind == ETrayItemKind.RelaySettings);
+		var busy = Assert.Single(TrayMenu.Build(State("desktop") with { Adding = true }), i => i.Kind == ETrayItemKind.RelaySettings);
+
+		Assert.True(idle.Enabled);
+		Assert.False(busy.Enabled);
+	}
+
 	[Fact]
 	public void adding_a_machine_is_offered_when_no_window_is_open()
 	{
