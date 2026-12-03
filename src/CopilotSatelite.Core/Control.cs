@@ -84,6 +84,11 @@ public sealed record FailureResult(string Reason);
 
 public static class Control
 {
+	// The version of the local pipe between a session and its bridge. It is separate from Protocol.Version because the
+	// two sides ship separately: a change to the machine-to-machine protocol must not break sessions whose control
+	// frames have not changed. Bumped only for a control-frame change, together with Version in extension/bridge-client.mjs.
+	public const int Version = 4;
+
 	// A submit request can carry the same image payload as its resulting envelope, so the local and peer
 	// boundaries share one explicit maximum.
 	public const int MaxPayloadBytes = Protocol.MaxPayloadBytes;
@@ -95,7 +100,7 @@ public static class Control
 
 		return new ControlFrame
 		{
-			Version = Protocol.Version,
+			Version = Version,
 			Kind = kind,
 			CorrelationId = correlation_id,
 			Payload = JsonSerializer.SerializeToElement(payload, Protocol.Json),
@@ -104,8 +109,8 @@ public static class Control
 
 	public static void Validate(ControlFrame frame)
 	{
-		if (frame.Version != Protocol.Version)
-			throw new ProtocolException($"Unsupported protocol version {frame.Version}; this build speaks {Protocol.Version}.");
+		if (frame.Version != Version)
+			throw new ProtocolException($"Unsupported control version {frame.Version}; this build speaks {Version}.");
 
 		if (!Ids.IsId(frame.CorrelationId))
 			throw new ProtocolException("A control correlation identifier must be 32-character lowercase hex.");

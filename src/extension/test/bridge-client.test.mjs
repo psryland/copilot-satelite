@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Duplex } from "node:stream";
-import { BridgeClient, BridgeRefusal } from "../bridge-client.mjs";
+import { readFile } from "node:fs/promises";
+import { BridgeClient, BridgeRefusal, Version } from "../bridge-client.mjs";
 
 // A stand-in for the pipe. Writes are captured so a test can assert what actually crossed it, and lines can be
 // pushed back to simulate the bridge answering.
@@ -26,6 +27,23 @@ function Settle()
 {
 	return new Promise(resolve => setImmediate(resolve));
 }
+
+// The bridge refuses any control frame on another version, so a mismatch disables every tool in every session.
+// Reading the bridge's constant from source keeps the two sides from drifting apart unnoticed.
+test("the client speaks the bridge's control version", async () =>
+{
+	// Find Control.Version in the bridge source, which is the only version the pipe accepts.
+	const source = await readFile(new URL("../../CopilotSatelite.Core/Control.cs", import.meta.url), "utf8");
+	const match = /public static class Control\s*\{[^}]*?public const int Version = (\d+);/s.exec(source);
+	assert.ok(match, "Control.Version was not found in Control.cs");
+	assert.equal(Version, Number(match[1]));
+
+	// Every request must carry that version.
+	const socket = FakeSocket();
+	const client = new BridgeClient(socket);
+	void client.Request("status", {});
+	assert.equal(Sent(socket).version, Version);
+});
 
 test("a request carries the caller's payload and its own correlation identifier", async () =>
 {
