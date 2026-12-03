@@ -126,6 +126,10 @@ connection opens, a session never states its own identity afterwards, and the br
 source on everything it sends. A session identifier carried in a frame is only ever a claim, so
 impersonating another session is not something the protocol allows to be attempted.
 
+Frames on the pipe carry the control version (`Control.Version`), which is separate from the
+machine-to-machine protocol version. The extension and the bridge must agree on it, and it changes
+only when control frames change, so a peer protocol change does not lock out every session.
+
 ### Why a new session names itself instead of presenting a token
 
 Only a session knows which session it is. It comes into existence when Copilot starts it, and the
