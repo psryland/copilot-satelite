@@ -16,8 +16,9 @@
 #
 # -Grant prints the new token once. Only its hash is stored, so a lost token cannot be recovered: grant the name again
 # to replace it, which also stops the old token working.
-# -Grant and -Revoke restart the relay so the change applies at once. Connections open at that moment are dropped and the
-# PCs that are still allowed reconnect by themselves.
+# -Grant and -Revoke restart the relay and wait until the previous replica has stopped, so the change is in force when the
+# script finishes (usually one to two minutes). Connections open at that moment are dropped and the PCs that are still
+# allowed reconnect by themselves.
 
 [CmdletBinding(DefaultParameterSetName = "List")]
 param(
@@ -95,7 +96,28 @@ function Set-Clients($clients)
 
 	# The relay reads the list when it starts, so restart the active revision
 	$revision = Invoke-Az containerapp show --name $app --resource-group $ResourceGroup --query properties.latestRevisionName --output tsv
+	$old_replicas = @(Get-RunningReplicas $revision)
 	Invoke-Az containerapp revision restart --name $app --resource-group $ResourceGroup --revision $revision --output none | Out-Null
+
+	# The restart starts a new replica before stopping the old one, and the old one keeps serving the previous list
+	# until it stops (about a minute). Wait for that, so the change is in force when this script reports it.
+	Write-Host "Waiting for the relay to restart with the new list..."
+	$deadline = (Get-Date).AddMinutes(5)
+	while (@(Get-RunningReplicas $revision | Where-Object { $old_replicas -contains $_ }).Count -ne 0)
+	{
+		if ((Get-Date) -gt $deadline)
+		{
+			throw "The relay's previous replica is still running after 5 minutes, so the old client list may still be in use. Check the app's replicas in the Azure portal."
+		}
+		Start-Sleep -Seconds 10
+	}
+}
+
+# List the names of the revision's running replicas. A relay that has scaled to zero has none.
+function Get-RunningReplicas([string]$revision)
+{
+	# Only running replicas serve requests, so stopped ones are ignored
+	Invoke-Az containerapp replica list --name $app --resource-group $ResourceGroup --revision $revision --query "[?properties.runningState=='Running'].name" --output tsv
 }
 
 # Make a new random token: 256 bits, base64url so it can be typed into a header without escaping.

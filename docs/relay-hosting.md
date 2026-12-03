@@ -81,7 +81,8 @@ To see who is authorized:
 ./infra/relay-access.ps1 -Subscription '<subscription>' -List
 ```
 
-Granting and revoking restart the relay so the change applies at once. Connections open at that
+Granting and revoking restart the relay. The script waits until the previous replica has stopped,
+usually one to two minutes, so the change is in force when it finishes. Connections open at that
 moment drop; machines that are still authorized reconnect by themselves.
 
 ## Revoking access
@@ -92,7 +93,7 @@ moment drop; machines that are still authorized reconnect by themselves.
   ./infra/relay-access.ps1 -Subscription '<subscription>' -Revoke laptop
   ```
 
-  Its token is refused from the restart onwards. If the machine itself is no longer trusted, also
+  Its token is refused once the script finishes. If the machine itself is no longer trusted, also
   choose **Forget** for it in the tray menu of the machines it was paired with; relay access and
   pairing are separate.
 - **Replace a token**: run `-Grant` with the same name again. The old token stops working.

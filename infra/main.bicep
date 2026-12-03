@@ -26,7 +26,7 @@ param relay_image string
 
 @description('JSON object mapping each authorized client name to the SHA-256 hash (64 hex digits) of its token. "{}" refuses everyone.')
 @secure()
-param relay_clients string = '{}'
+param relay_clients string
 
 resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
 	name: '${name_prefix}-logs'
