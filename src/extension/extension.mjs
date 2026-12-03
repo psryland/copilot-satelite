@@ -5,7 +5,7 @@ import { Identify } from "./identity.mjs";
 import { BridgeLink } from "./link.mjs";
 import { PeerDeviceId } from "./peer-status.mjs";
 import { SessionRuntime } from "./runtime.mjs";
-import { RemoteModelId, RemoteModelMode, RemoteModelProvider, RemoteModelSelection, RemoteProviderName } from "./remote-provider.mjs";
+import { RemoteModel, RemoteModelProvider, RemoteProviderName, RemoteProxyAgent, RemoteSessionMode } from "./remote-provider.mjs";
 import { Tools } from "./tools.mjs";
 
 // The bridge cannot know a session before it exists, so the session names itself on connect instead of being
@@ -21,16 +21,28 @@ let session;
 let host_session_id;
 let runtime;
 let bridge;
-let remote_model_mode;
+let remote_session_mode;
 
 // The provider is registered as part of joining the foreground session, so no user model configuration is
 // required. Its request handler becomes usable after the session binds to a worker.
-const remote_provider = new RemoteModelProvider(remote_request =>
+const remote_provider = new RemoteModelProvider(async remote_request =>
 {
+	// Refuse forwarding until this extension has an authenticated local bridge connection.
 	if (!runtime)
 		throw new Error("The Satelite runtime is not ready.");
 
-	return runtime.RequestRemote(remote_request);
+	// An ended binding must also release proxy mode, without hiding the forwarding error.
+	try
+	{
+		// The worker owns reasoning and tool execution for this request.
+		return await runtime.RequestRemote(remote_request);
+	}
+	finally
+	{
+		// A temporary peer outage keeps its binding and proxy selections for reconnection.
+		if (!runtime.Bound)
+			await remote_session_mode.Restore();
+	}
 });
 await remote_provider.Start();
 
@@ -48,7 +60,7 @@ async function ConnectToOffer(offer, confirm)
 			throw new Error("This session is already connected to a session on the other machine.");
 
 		runtime.Detach();
-		await remote_model_mode.Restore();
+		await remote_session_mode.Restore();
 	}
 
 	if (confirm)
@@ -59,7 +71,7 @@ async function ConnectToOffer(offer, confirm)
 			return false;
 	}
 
-	await remote_model_mode.Activate();
+	await remote_session_mode.Activate();
 	try
 	{
 		const result = await bridge.Request("bind", {
@@ -71,7 +83,7 @@ async function ConnectToOffer(offer, confirm)
 	}
 	catch (error)
 	{
-		await remote_model_mode.Restore();
+		await remote_session_mode.Restore();
 		throw error;
 	}
 }
@@ -104,7 +116,7 @@ const tools = Tools.map(tool => ({
 				if (runtime.Bound && (!binding || binding.state !== "active"))
 				{
 					runtime.Detach();
-					await remote_model_mode.Restore();
+					await remote_session_mode.Restore();
 				}
 
 				return { resultType: "success", textResultForLlm: JSON.stringify(status) };
@@ -174,7 +186,7 @@ const tools = Tools.map(tool => ({
 				if (!binding || binding.state !== "active")
 				{
 					runtime.Detach();
-					await remote_model_mode.Restore();
+					await remote_session_mode.Restore();
 					return Refuse(binding?.reason
 						? `This connection is no longer active (${binding.reason}). Bind an offered session before sending more work.`
 						: "This connection is no longer known to the bridge. Bind an offered session before sending more work.");
@@ -193,26 +205,17 @@ const tools = Tools.map(tool => ({
 
 session = await joinSession({
 	tools,
+	agents: { definitions: [RemoteProxyAgent] },
 	providers: [{
 		name: RemoteProviderName,
 		type: "openai",
 		wireApi: "completions",
 		baseUrl: remote_provider.BaseUrl,
 	}],
-	models: [{
-		id: RemoteModelId,
-		provider: RemoteProviderName,
-		wireModel: RemoteModelId,
-		modelId: "gpt-5.4-mini",
-		name: "Satelite Remote Session",
-		maxPromptTokens: 128000,
-		maxContextWindowTokens: 128000,
-		maxOutputTokens: 32768,
-		capabilities: { supports: { vision: true, reasoningEffort: false } },
-	}],
+	models: [RemoteModel],
 });
 host_session_id = session.sessionId;
-remote_model_mode = new RemoteModelMode(session);
+remote_session_mode = new RemoteSessionMode(session);
 identity.session.session_id = Identify(host_session_id);
 identity.host_session_id = host_session_id;
 

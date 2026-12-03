@@ -4,6 +4,30 @@ import { createHash, randomUUID } from "node:crypto";
 export const RemoteProviderName = "satelite";
 export const RemoteModelId = "remote";
 export const RemoteModelSelection = `${RemoteProviderName}/${RemoteModelId}`;
+
+// A bound proxy forwards requests rather than reasoning or executing tools on the local PC.
+export const RemoteProxyAgent = {
+	name: "satelite-proxy",
+	displayName: "Satelite proxy",
+	description: "Forwards requests to the connected remote session.",
+	prompt: "Forward the latest user request to the connected remote session and return its reply.",
+	tools: [],
+	infer: false,
+};
+
+// Model-scoped prompt replacement excludes the host's default instructions even when an agent is selected.
+export const RemoteModel = {
+	id: RemoteModelId,
+	provider: RemoteProviderName,
+	wireModel: RemoteModelId,
+	modelId: "gpt-5.4-mini",
+	name: "Satelite Remote Session",
+	maxPromptTokens: 128000,
+	maxContextWindowTokens: 128000,
+	maxOutputTokens: 32768,
+	systemMessage: { mode: "replace", content: RemoteProxyAgent.prompt },
+	capabilities: { supports: { vision: true, reasoningEffort: false } },
+};
 export const MaxImageBytes = 10 * 1024 * 1024;
 const MaxProviderRequestBytes = 32 * 1024 * 1024;
 
@@ -143,11 +167,12 @@ export class RemoteModelProvider
 	}
 }
 
-// Saves and restores the user's selected model around a remote binding.
-export class RemoteModelMode
+// Selects the forwarding agent and model while bound, then restores the user's previous session mode.
+export class RemoteSessionMode
 {
 	constructor(session)
 	{
+		// Selection changes belong only to this session and last only as long as its binding.
 		this.m_session = session;
 		this.m_previous = null;
 		this.m_active = false;
@@ -155,37 +180,70 @@ export class RemoteModelMode
 
 	get Active()
 	{
+		// Activation remains pending until restoration succeeds, so a failed restore can be retried.
 		return this.m_active;
 	}
 
-	// Selects the Satelite provider for the next turn while retaining the exact prior model settings.
+	// Selects a tool-restricted forwarding agent so local coding context cannot prevent remote admission.
 	async Activate()
 	{
+		// Repeated activation must not overwrite the selections that preceded the binding.
 		if (this.m_active)
 			return;
 
-		this.m_previous = await this.m_session.rpc.model.getCurrent();
-		await this.m_session.setModel(RemoteModelSelection);
+		// Keep both selections before changing either; selecting an agent may also affect the model.
+		const model = await this.m_session.rpc.model.getCurrent();
+		const { agent } = await this.m_session.rpc.agent.getCurrent();
+		this.m_previous = { model, agent };
 		this.m_active = true;
+		try
+		{
+			// Agent-scoped tools and instructions leave the user's ordinary session configuration untouched.
+			await this.m_session.rpc.agent.select({ name: RemoteProxyAgent.name });
+			await this.SelectModel(RemoteModelSelection);
+		}
+		catch (error)
+		{
+			// A partial mode switch must not leave the session in forwarding mode without a binding.
+			await this.Restore();
+			throw error;
+		}
 	}
 
-	// Restores the model that was active before the remote session was connected.
+	// Restores the exact agent and model settings that preceded the remote binding.
 	async Restore()
 	{
+		// Keep the saved selections until both restoration operations succeed.
 		if (!this.m_active)
 			return;
 
-		const previous = this.m_previous;
+		// Restore by stable agent identity, not display name, before applying the saved model settings.
+		const { model, agent } = this.m_previous;
+		if (agent !== null)
+			await this.m_session.rpc.agent.select({ name: agent.id });
+		else
+			await this.m_session.rpc.agent.deselect();
+
+		// Agent selection may carry model defaults; the user's saved selection takes precedence.
+		await this.SelectModel(model.modelId, {
+			reasoningEffort: model.reasoningEffort,
+			contextTier: model.contextTier,
+			...(model.modelId === "auto" ? { autoTier: model.autoTier ?? null } : {}),
+		});
 		this.m_previous = null;
 		this.m_active = false;
-		if (!previous?.modelId)
+	}
+
+	// Applies a model selection without mistaking a compaction confirmation or refusal for success.
+	async SelectModel(model_id, options = {})
+	{
+		// During a turn the runtime may queue the switch; otherwise it must apply the requested selection.
+		const result = await this.m_session.rpc.model.switchTo({ modelId: model_id, ...options });
+		if (result.deferred === true || (await this.m_session.rpc.model.getCurrent()).modelId === model_id)
 			return;
 
-		await this.m_session.setModel(previous.modelId, {
-			reasoningEffort: previous.reasoningEffort,
-			contextTier: previous.contextTier,
-			...(previous.modelId === "auto" ? { autoTier: previous.autoTier ?? null } : {}),
-		});
+		// The native picker owns any required human confirmation; the extension must not approve it.
+		throw new Error(result.message ?? result.warning ?? `The session could not select model "${model_id}" (${result.status ?? "selection unchanged"}).`);
 	}
 }
 

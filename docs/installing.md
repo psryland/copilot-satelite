@@ -157,18 +157,21 @@ In the existing Copilot session on the other machine:
 
 1. Use `satelite_offers` to list the live offers that machine is allowed to see.
 2. Use `satelite_bind` with the displayed `share_id`. Confirm the session label when Copilot asks.
-3. Type an ordinary text prompt. Binding selects the `satelite/remote` model automatically, so the
-   prompt runs in the shared session and its reply appears as the local assistant response.
+3. Type an ordinary text prompt. Binding selects the **Satelite proxy** agent and `satelite/remote`
+   model automatically, so the prompt runs in the shared session and its reply appears as the local
+   assistant response.
 4. Use `satelite_send` when explicit task submission is preferable, or `satelite_status` to inspect
    the connection without sending anything.
 
-Binding does not start a replacement agent or a new session. It connects the two Copilot sessions
+Binding does not start another reasoning process or a new session. It connects the two Copilot sessions
 that are already open. The local session is a facade while the binding is active: the owning
 session receives each ordinary text prompt, performs its reasoning and tool work on the remote
-machine, and returns the final reply through the local model-provider request. The model that was
-selected before binding is restored when binding fails, is revoked, or becomes stale. A local
-tray restart preserves the binding and selected remote model while the extension keeps attempting
-to reconnect in the background.
+machine, and returns the final reply through the local model-provider request. The proxy agent
+does not expose local coding tools or use the local coding agent's prompt, so their context cost
+cannot prevent a prompt from reaching the remote session. The session's normal tool configuration
+is unchanged. The agent and exact model settings selected before binding are restored when binding
+fails or an inactive binding is detected. A local tray restart preserves the binding and proxy mode
+while the extension keeps attempting to reconnect in the background.
 
 This provider mode is experimental. Ordinary prompts may include image blobs totalling at most
 10 MiB of decoded image data; the MIME type and display name are preserved when the worker

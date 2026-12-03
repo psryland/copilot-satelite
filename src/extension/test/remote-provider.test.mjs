@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LatestUserRequest, MaxImageBytes, NormalizePrompt, RemoteModelMode, RemoteModelProvider, RemoteModelSelection, ValidateRemoteRequest } from "../remote-provider.mjs";
+import { pathToFileURL } from "node:url";
+import { LatestUserRequest, MaxImageBytes, NormalizePrompt, RemoteModel, RemoteModelProvider, RemoteModelSelection, RemoteProxyAgent, RemoteSessionMode, ValidateRemoteRequest } from "../remote-provider.mjs";
 
 test("the provider forwards only the latest user text and returns a native assistant completion", async () =>
 {
@@ -153,25 +154,204 @@ test("Copilot retries reuse the same remote turn", async () =>
 	}
 });
 
-test("remote mode restores the exact model selected before binding", async () =>
+// Default-agent sessions regain their normal tools and exact model settings after leaving proxy mode.
+test("remote mode restores the default agent and exact model selected before binding", async () =>
 {
+	// Record selection order because selecting an agent can also change the model.
 	const selected = [];
+	let current_model = {
+		modelId: "auto", reasoningEffort: "high", contextTier: "long_context", autoTier: "intelligence",
+	};
 	const session = {
-		rpc: { model: { getCurrent: async () => ({
-			modelId: "auto", reasoningEffort: "high", contextTier: "long_context", autoTier: "intelligence",
-		}) } },
-		async setModel(model, options)
-		{
-			selected.push({ model, options });
+		rpc: {
+			model: {
+				getCurrent: async () => current_model,
+				switchTo: async ({ modelId, ...options }) =>
+				{
+					// Observe the same committed model snapshot the native runtime exposes.
+					selected.push({ model: modelId, options });
+					current_model = { modelId };
+					return { modelId };
+				},
+			},
+			agent: {
+				getCurrent: async () => ({ agent: null }),
+				select: async ({ name }) => selected.push({ agent: name }),
+				deselect: async () => selected.push({ agent: null }),
+			},
 		},
 	};
-	const mode = new RemoteModelMode(session);
+	const mode = new RemoteSessionMode(session);
 
+	// Repeated activation must not replace the original selection with the proxy itself.
+	await mode.Activate();
 	await mode.Activate();
 	await mode.Restore();
 
+	// The agent restricts context only during binding; no session-wide tool filter is changed.
 	assert.deepEqual(selected, [
-		{ model: RemoteModelSelection, options: undefined },
+		{ agent: RemoteProxyAgent.name },
+		{ model: RemoteModelSelection, options: {} },
+		{ agent: null },
 		{ model: "auto", options: { reasoningEffort: "high", contextTier: "long_context", autoTier: "intelligence" } },
 	]);
+	assert.equal(mode.Active, false);
+});
+
+// Failed mode changes must restore a selected custom agent without confusing its name and stable identity.
+test("a failed remote model selection restores the previous custom agent", async () =>
+{
+	// Make only the remote selection fail, leaving the rollback operations observable.
+	const selected = [];
+	const session = {
+		rpc: {
+			model: {
+				getCurrent: async () => ({ modelId: "original" }),
+				switchTo: async ({ modelId }) =>
+				{
+					// A provider switch can fail after the forwarding agent has already been selected.
+					if (modelId === RemoteModelSelection)
+						throw new Error("model unavailable");
+
+					selected.push({ model: modelId });
+					return { modelId };
+				},
+			},
+			agent: {
+				getCurrent: async () => ({ agent: { id: "plugin:original", name: "original" } }),
+				select: async ({ name }) => selected.push({ agent: name }),
+			},
+		},
+	};
+	const mode = new RemoteSessionMode(session);
+
+	// Report the failure only after normal local operation has been restored.
+	await assert.rejects(mode.Activate(), /model unavailable/);
+	assert.deepEqual(selected, [
+		{ agent: RemoteProxyAgent.name },
+		{ agent: "plugin:original" },
+		{ model: "original" },
+	]);
+	assert.equal(mode.Active, false);
+});
+
+// A model-switch confirmation is not an applied change, and must leave the saved selections available.
+test("remote mode reports a refused restoration and permits retry", async () =>
+{
+	// Start with an ordinary model and simulate a runtime that later asks the human to confirm restoration.
+	let current_model = "original";
+	let refuse_restore = true;
+	const session = {
+		rpc: {
+			agent: {
+				getCurrent: async () => ({ agent: null }),
+				select: async () => {},
+				deselect: async () => {},
+			},
+			model: {
+				getCurrent: async () => ({ modelId: current_model }),
+				switchTo: async ({ modelId }) =>
+				{
+					// Only the restore requires confirmation; the initial binding still succeeds.
+					if (modelId === "original" && refuse_restore)
+						return { status: "confirmation_required", modelId: current_model, message: "Compaction needs confirmation." };
+
+					current_model = modelId;
+					return { modelId };
+				},
+			},
+		},
+	};
+	const mode = new RemoteSessionMode(session);
+	await mode.Activate();
+
+	// Refusal must remain visible and retryable instead of discarding the original mode.
+	await assert.rejects(mode.Restore(), /Compaction needs confirmation/);
+	assert.equal(mode.Active, true);
+	refuse_restore = false;
+	await mode.Restore();
+	assert.equal(current_model, "original");
+	assert.equal(mode.Active, false);
+});
+
+// An installed SDK and runtime exercise the context check that runs before the forwarding endpoint is called.
+test("proxy mode forwards with oversized local context and restores normal context afterwards", {
+	skip: !process.env.SATELITE_TEST_SDK || !process.env.SATELITE_TEST_CLI,
+}, async () =>
+{
+	// Only the explicitly selected local SDK and CLI participate; no real inference service is contacted.
+	const { CopilotClient, RuntimeConnection } = await import(pathToFileURL(process.env.SATELITE_TEST_SDK));
+	let forwarded_body;
+	const provider = new RemoteModelProvider(async () => "Remote echo successful");
+	const request = provider.Request.bind(provider);
+	provider.Request = async (body, remote_request) =>
+	{
+		// Record the actual runtime payload, not a reconstruction of its context calculation.
+		forwarded_body = body;
+		return await request(body, remote_request);
+	};
+	const client = new CopilotClient({
+		mode: "coding-agent",
+		runtime: RuntimeConnection.forSpawnedStdio({ path: process.env.SATELITE_TEST_CLI }),
+	});
+	let session;
+
+	// Both local sources exceed the proxy's unchanged allowance when they are not excluded.
+	await provider.Start();
+	try
+	{
+		// Use a second loopback model to observe restoration without a network or paid model call.
+		await client.start();
+		session = await client.createSession({
+			model: "satelite/local",
+			inference: {
+				providers: [{ name: "satelite", type: "openai", wireApi: "completions", baseUrl: provider.BaseUrl }],
+				models: [RemoteModel, {
+					...RemoteModel,
+					id: "local",
+					wireModel: "local",
+					maxPromptTokens: RemoteModel.maxPromptTokens * 10,
+					maxContextWindowTokens: RemoteModel.maxContextWindowTokens * 10,
+					systemMessage: undefined,
+				}],
+			},
+			agents: { definitions: [RemoteProxyAgent] },
+			systemMessage: { mode: "replace", content: "LOCAL_ONLY ".repeat(RemoteModel.maxContextWindowTokens) },
+			tools: {
+				definitions: [{
+					name: "local_only_tool",
+					description: "LOCAL_TOOL ".repeat(RemoteModel.maxContextWindowTokens),
+					parameters: { type: "object", properties: {} },
+					handler: async () =>
+					{
+						// No local tool is part of forwarding a prompt.
+						assert.fail("A local tool was executed.");
+					},
+				}],
+			},
+		});
+		const mode = new RemoteSessionMode(session);
+
+		// Real inference admission must reach the forwarding endpoint without either local context source.
+		await mode.Activate();
+		const result = await session.sendAndWait({ prompt: "Echo test" }, 30000);
+		assert.equal(result?.data.content, "Remote echo successful");
+		assert.ok(!JSON.stringify(forwarded_body.messages).includes("LOCAL_ONLY"));
+		assert.ok(!JSON.stringify(forwarded_body.tools).includes("local_only_tool"));
+
+		// Restoration must reinstate the original context rather than globally disabling it.
+		await mode.Restore();
+		assert.equal((await session.rpc.agent.getCurrent()).agent, null);
+		assert.equal((await session.rpc.model.getCurrent()).modelId, "satelite/local");
+		await session.sendAndWait({ prompt: "Local context check" }, 30000);
+		assert.ok(JSON.stringify(forwarded_body.messages).includes("LOCAL_ONLY"));
+		assert.ok(JSON.stringify(forwarded_body.tools).includes("local_only_tool"));
+	}
+	finally
+	{
+		// The check owns its runtime and loopback endpoint, not an interactive Copilot session.
+		await session?.disconnect();
+		await client.stop();
+		await provider.Dispose();
+	}
 });

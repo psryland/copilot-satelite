@@ -184,7 +184,11 @@ export class SessionRuntime
 			throw new Error("The paired machine is not connected.");
 
 		if (binding?.state !== "active")
+		{
+			// Retire an ended binding so the caller can restore the local session's agent and model.
+			this.Detach();
 			throw new Error("The shared-session binding is no longer active.");
+		}
 
 		const task = ValidateRemoteRequest(remote_request);
 
