@@ -5,7 +5,7 @@ import { Identify } from "./identity.mjs";
 import { BridgeLink } from "./link.mjs";
 import { PeerDeviceId } from "./peer-status.mjs";
 import { SessionRuntime } from "./runtime.mjs";
-import { RemoteModelId, RemoteModelMode, RemoteModelProvider, RemoteModelSelection, RemoteProviderName } from "./remote-provider.mjs";
+import { ControllingName, ControlMode, RemoteModelId, RemoteModelProvider, RemoteProviderName } from "./remote-provider.mjs";
 import { Tools } from "./tools.mjs";
 
 // The bridge cannot know a session before it exists, so the session names itself on connect instead of being
@@ -21,7 +21,7 @@ let session;
 let host_session_id;
 let runtime;
 let bridge;
-let remote_model_mode;
+let control_mode;
 
 // The provider is registered as part of joining the foreground session, so no user model configuration is
 // required. Its request handler becomes usable after the session binds to a worker.
@@ -34,32 +34,32 @@ const remote_provider = new RemoteModelProvider(remote_request =>
 });
 await remote_provider.Start();
 
-// Connects this session to one live offer after either its user or the tray has selected it.
-async function ConnectToOffer(offer, confirm)
+// Makes this session control one live offer on the machine called peer_name, after either its user or the tray has selected it.
+async function ConnectToOffer(offer, peer_name, confirm)
 {
 	if (runtime.Role === "worker")
-		throw new Error("This session is already shared with another machine and cannot also drive another session.");
+		throw new Error("This session is controlled from another machine, so it cannot also control a session.");
 
 	if (runtime.Bound)
 	{
 		const status = await bridge.Request("status", {});
 		const binding = status.bindings.find(candidate => candidate.binding_id === runtime.BindingId);
 		if (binding?.state === "active")
-			throw new Error("This session is already connected to a session on the other machine.");
+			throw new Error("This session already controls a session on the other machine.");
 
 		runtime.Detach();
-		await remote_model_mode.Restore();
+		await control_mode.Restore();
 	}
 
 	if (confirm)
 	{
 		const accepted = await session.ui.confirm(
-			`Connect this session to "${offer.label}" on the paired machine? This session will be able to send it tasks and receive its replies and questions.`);
+			`Control "${offer.label}" on ${peer_name} from this session? Prompts here will run there, its replies and questions will appear here, and this session will be renamed "${ControllingName(peer_name, offer.label)}".`);
 		if (!accepted)
 			return false;
 	}
 
-	await remote_model_mode.Activate();
+	await control_mode.Activate(peer_name, offer.label);
 	try
 	{
 		const result = await bridge.Request("bind", {
@@ -71,7 +71,7 @@ async function ConnectToOffer(offer, confirm)
 	}
 	catch (error)
 	{
-		await remote_model_mode.Restore();
+		await control_mode.Restore();
 		throw error;
 	}
 }
@@ -104,84 +104,84 @@ const tools = Tools.map(tool => ({
 				if (runtime.Bound && (!binding || binding.state !== "active"))
 				{
 					runtime.Detach();
-					await remote_model_mode.Restore();
+					await control_mode.Restore();
 				}
 
 				return { resultType: "success", textResultForLlm: JSON.stringify(status) };
 			}
-			case "satelite_share":
+			case "satelite_allow_control":
 			{
 				if (runtime.Role === "proxy")
-					return Refuse("This session is already acting as the proxy for another session and cannot also be shared as a worker.");
+					return Refuse("This session controls a session on another machine, so it cannot also be controlled.");
 
 				const status = await bridge.Request("status", {});
 				const peer_device_id = PeerDeviceId(status);
 				if (!peer_device_id)
-					return Refuse("This machine is not connected to its paired machine yet, so there is nobody to share with.");
+					return Refuse("This machine is not connected to its paired machine yet, so no other machine can be allowed control.");
 
-				// Sharing is what lets another machine send work here, so it is the human's decision and not
+				// Allowing control is what lets another machine send work here, so it is the human's decision and not
 				// something the model can arrange on its own.
-				const accepted = await session.ui.confirm(`Share this session with the paired machine as "${args.label}"? The other machine will be able to send it tasks, and its questions can be answered from either machine.`);
+				const accepted = await session.ui.confirm(`Let the paired machine control this session as "${args.label}"? A Copilot session there will be able to send this session tasks, and its questions can be answered from either machine.`);
 				if (!accepted)
-					return { resultType: "rejected", textResultForLlm: "Sharing declined." };
+					return { resultType: "rejected", textResultForLlm: "Allowing control was declined." };
 
 				const share = await bridge.Request("share", {
 					worker: identity.session, peer_device_id, label: args.label,
 				});
 
-				// Being offered to another machine is what makes this session the worker, and it cannot later
-				// also drive one.
+				// Being controllable from another machine is what makes this session the worker, and it cannot later
+				// also control one.
 				runtime.AdoptRole("worker");
-				return { resultType: "success", textResultForLlm: `Shared. The other machine can bind to ${share.share_id}.` };
+				return { resultType: "success", textResultForLlm: `Allowed. A session on the other machine can take control with share_id ${share.share_id}.` };
 			}
-			case "satelite_offers":
+			case "satelite_controllable":
 			{
 				if (runtime.Role === "worker")
-					return Refuse("This session is already shared as a worker and cannot also drive another session.");
+					return Refuse("This session is controlled from another machine, so it cannot also control a session.");
 
 				const result = await bridge.Request("offers", {});
 				return {
 					resultType: "success",
 					textResultForLlm: result.offers.length === 0
-						? "The paired machine is not currently offering any sessions."
-						: JSON.stringify(result.offers),
+						? `${result.peer_name} is not currently allowing this machine to control any sessions.`
+						: JSON.stringify({ machine: result.peer_name, sessions: result.offers }),
 				};
 			}
-			case "satelite_bind":
+			case "satelite_take_control":
 			{
 				if (runtime.Role === "worker")
-					return Refuse("This session is already shared as a worker and cannot also drive another session.");
+					return Refuse("This session is controlled from another machine, so it cannot also control a session.");
 
-				// Refreshing immediately before confirmation prevents a stale label or withdrawn offer from
+				// Refreshing immediately before confirmation prevents a stale label or withdrawn permission from
 				// being presented as something the human can still choose.
 				const result = await bridge.Request("offers", {});
 				const offer = result.offers.find(candidate => candidate.share_id === args.share_id);
 				if (!offer)
-					return Refuse("That shared session is no longer being offered.");
+					return Refuse("That session can no longer be controlled from this machine.");
 
-				if (!await ConnectToOffer(offer, true))
-					return { resultType: "rejected", textResultForLlm: "Connection declined." };
+				if (!await ConnectToOffer(offer, result.peer_name, true))
+					return { resultType: "rejected", textResultForLlm: "Taking control was declined." };
 
-				return { resultType: "success", textResultForLlm: `Connected to "${offer.label}".` };
+				return { resultType: "success", textResultForLlm: `This session now controls "${offer.label}" on ${result.peer_name}.` };
 			}
 			case "satelite_send":
 			{
 				if (!runtime.Bound)
-					return Refuse("This session is not connected to a session on the other machine yet.");
+					return Refuse("This session does not control a session on the other machine yet.");
 
 				const status = await bridge.Request("status", {});
 				const binding = status.bindings.find(candidate => candidate.binding_id === runtime.BindingId);
 				if (!binding || binding.state !== "active")
 				{
 					runtime.Detach();
-					await remote_model_mode.Restore();
+					await control_mode.Restore();
 					return Refuse(binding?.reason
-						? `This connection is no longer active (${binding.reason}). Bind an offered session before sending more work.`
-						: "This connection is no longer known to the bridge. Bind an offered session before sending more work.");
+						? `This session no longer controls the other session (${binding.reason}). Take control again before sending more work.`
+						: "This session's control is no longer known to the bridge. Take control again before sending more work.");
 				}
 
 				await runtime.Send("task", null, { prompt: args.prompt });
-				return { resultType: "success", textResultForLlm: "Sent. The other session accepting it is not the same as it being done." };
+				return { resultType: "success", textResultForLlm: "Sent. The controlled session accepting it is not the same as it being done." };
 			}
 			default:
 			{
@@ -212,7 +212,7 @@ session = await joinSession({
 	}],
 });
 host_session_id = session.sessionId;
-remote_model_mode = new RemoteModelMode(session);
+control_mode = new ControlMode(session);
 identity.session.session_id = Identify(host_session_id);
 identity.host_session_id = host_session_id;
 
@@ -226,15 +226,15 @@ link.OnAttach(async client =>
 	client.OnDelivery((message_id, message) => void runtime.Schedule(() => runtime.Deliver(message_id, message)).catch(() => {}));
 	client.OnConnect(offer => runtime.Schedule(async () =>
 	{
-		await ConnectToOffer(offer, false);
-		await session.log(`Satelite connected this session to "${offer.label}" on ${offer.peer_name}.`);
+		await ConnectToOffer(offer, offer.peer_name, false);
+		await session.log(`Satelite: this session now controls "${offer.label}" on ${offer.peer_name}.`);
 	}));
 
 	if (runtime === undefined)
 	{
 		runtime = new SessionRuntime(session, client);
 		session.on(event => void runtime.Schedule(() => runtime.OnEvent(event)).catch(() => {}));
-		await session.log("Satelite is connected. This session shares nothing until you share it.");
+		await session.log("Satelite is connected. No other machine can control this session until you allow it.");
 		return;
 	}
 

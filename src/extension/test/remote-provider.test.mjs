@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LatestUserRequest, MaxImageBytes, NormalizePrompt, RemoteModelMode, RemoteModelProvider, RemoteModelSelection, ValidateRemoteRequest } from "../remote-provider.mjs";
+import { ControllingName, ControlMode, LatestUserRequest, MaxImageBytes, NormalizePrompt, RemoteModelProvider, RemoteModelSelection, ValidateRemoteRequest } from "../remote-provider.mjs";
 
 test("the provider forwards only the latest user text and returns a native assistant completion", async () =>
 {
@@ -153,25 +153,43 @@ test("Copilot retries reuse the same remote turn", async () =>
 	}
 });
 
-test("remote mode restores the exact model selected before binding", async () =>
+test("control mode restores the exact model and name from before control started", async () =>
 {
 	const selected = [];
+	const names = [];
 	const session = {
-		rpc: { model: { getCurrent: async () => ({
-			modelId: "auto", reasoningEffort: "high", contextTier: "long_context", autoTier: "intelligence",
-		}) } },
+		rpc: {
+			model: { getCurrent: async () => ({
+				modelId: "auto", reasoningEffort: "high", contextTier: "long_context", autoTier: "intelligence",
+			}) },
+			name: {
+				get: async () => ({ name: "Planning" }),
+				set: async ({ name }) => void names.push(name),
+			},
+		},
 		async setModel(model, options)
 		{
 			selected.push({ model, options });
 		},
 	};
-	const mode = new RemoteModelMode(session);
+	const mode = new ControlMode(session);
 
-	await mode.Activate();
+	await mode.Activate("DESKTOP-6SJ29I6", "Physics sandbox");
 	await mode.Restore();
 
 	assert.deepEqual(selected, [
 		{ model: RemoteModelSelection, options: undefined },
 		{ model: "auto", options: { reasoningEffort: "high", contextTier: "long_context", autoTier: "intelligence" } },
 	]);
+	assert.deepEqual(names, ["[DESKTOP-6SJ29I6] - Physics sandbox", "Planning"]);
+});
+
+test("controlling names are always valid Copilot session names", () =>
+{
+	assert.equal(ControllingName("PC", "Say \"hi\"\nnow"), "[PC] - Say 'hi' now");
+	assert.equal(ControllingName("", " "), "[another machine] - Session");
+
+	const long = ControllingName("PC", "x".repeat(200));
+	assert.equal(long.length, 100);
+	assert.ok(long.endsWith("…"));
 });

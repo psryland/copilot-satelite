@@ -13,10 +13,10 @@ The same application runs on both machines. Neither machine is the server.
 
 ```mermaid
 flowchart LR
-    subgraph Laptop["Your PC (proxy)"]
+    subgraph Laptop["Your PC (controlling session)"]
         S1["Copilot session<br/>model: satelite/remote"] -- named pipe --> T1["Satelite tray"]
     end
-    subgraph Desktop["Other PC (worker)"]
+    subgraph Desktop["Other PC (controlled session)"]
         T2["Satelite tray"] -- named pipe --> S2["Copilot session<br/>does the actual work"]
     end
     T1 <-- "mutual TLS, direct TCP 47611 on one network" --> T2
@@ -42,13 +42,15 @@ read the traffic or pose as either PC. See [`docs/relay-hosting.md`](docs/relay-
    first PC's name (for example `DESKTOP-ABC123`), then choose **Pair PCs**. Both PCs then show a
    six-digit number; confirm only if the numbers match. On different networks, set up your relay
    first (tray menu **Relay settings…**) and leave the name empty to pair through it.
-4. **Share a session on the worker PC.** Tray menu **Share a session…**, or ask that session to
-   run `satelite_share`.
-5. **Connect from your PC.** Tray menu **Connect to a shared session…**, or in a session ask
-   Copilot to run `satelite_offers` and then `satelite_bind`. Confirm when asked.
-6. **Type prompts as normal.** While bound, the session uses the `satelite/remote` model, so each
-   prompt runs on the other PC and the reply appears here. Your previous model is restored when
-   the binding ends.
+4. **Allow control on the PC that does the work.** Tray menu **Let {machine} control a
+   session…**, or ask that session to run `satelite_allow_control`.
+5. **Take control from your PC.** Tray menu **Control a session on {machine}…**, or in a session
+   ask Copilot to run `satelite_controllable` and then `satelite_take_control`. Confirm when
+   asked. The controlling session is renamed `[OTHER-PC] - Session title` so you can see what it
+   controls and where.
+6. **Type prompts as normal.** While in control, the session uses the `satelite/remote` model, so
+   each prompt runs on the other PC and the reply appears here. Your previous model and session
+   name are restored when control ends.
 
 There is also a `copilot-satelite` Copilot skill in
 [psryland/copilot-skills](https://github.com/psryland/copilot-skills) that performs the install,
@@ -62,15 +64,17 @@ The extension adds these tools to every Copilot session on a machine running the
 
 | Tool | Purpose |
 | --- | --- |
-| `satelite_status` | Show the peer connection and this session's bindings. Sends nothing. |
-| `satelite_share` | Offer this session to the paired PC. Asks you to confirm. |
-| `satelite_offers` | List sessions the paired PC is offering. |
-| `satelite_bind` | Connect this session to an offer. Asks you to confirm. |
-| `satelite_send` | Send an explicit task to the bound session. |
+| `satelite_status` | Show the peer connection and whether this session controls or is controlled. Sends nothing. |
+| `satelite_allow_control` | Let a session on the paired PC control this session. Asks you to confirm. |
+| `satelite_controllable` | List sessions on the paired PC that this PC may control. |
+| `satelite_take_control` | Make this session control one of them. Asks you to confirm. |
+| `satelite_send` | Send an explicit task to the controlled session. |
 
-A session is either a **worker** (shared, receives work) or a **proxy** (bound, sends work),
-never both. Questions the worker asks a human can be answered from either PC; the model can never
-answer them on a human's behalf.
+A session is either **controlled** (receives work from the other PC) or **controlling** (sends
+work to the other PC), never both. Internally and in the protocol these roles are called the
+**worker** and the **proxy**, an allowed session is a **share** or **offer**, and taking control
+creates a **binding**. Questions the controlled session asks a human can be answered from either
+PC; the model can never answer them on a human's behalf.
 
 ## Security model
 

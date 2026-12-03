@@ -244,7 +244,16 @@ public class TrayMenuTests
 		var row = ShareRow(state);
 
 		Assert.True(row.Enabled);
-		Assert.Equal(TrayMenu.ShareText, row.Text);
+		Assert.Equal("Let Laptop control a session…", row.Text);
+	}
+
+	// With more than one paired machine, naming one of them would suggest a choice that the dialog has not made yet.
+	[Fact]
+	public void With_several_machines_the_allow_control_row_does_not_name_one()
+	{
+		var state = State("desktop", Peer("laptop", "Laptop"), Peer("shed", "Shed")) with { Sessions = [Make.ConnectedSession()] };
+
+		Assert.Equal($"Let {TrayMenu.AnotherMachineText} control a session…", ShareRow(state).Text);
 	}
 
 	[Fact]
@@ -287,9 +296,23 @@ public class TrayMenuTests
 		};
 
 		var row = TrayMenu.Build(state).Single(i => i.Kind == ETrayItemKind.SharedSession);
-		Assert.Equal("Physics sandbox → Laptop", row.Text);
+		Assert.Equal("Physics sandbox — controllable from Laptop", row.Text);
 		Assert.Equal("share-1", row.ShareId);
 		Assert.Equal("laptop", row.DeviceId);
+	}
+
+	// A permission that is in use is shown differently from one that is only granted, so the user knows which session is being driven now.
+	[Fact]
+	public void A_session_being_controlled_says_so()
+	{
+		var state = State("desktop", Peer("laptop", "Laptop")) with
+		{
+			Shares = [new Share("share-1", Make.Session(), "laptop", "Physics sandbox")],
+			ControlledShareIds = new HashSet<string> { "share-1" },
+		};
+
+		var row = TrayMenu.Build(state).Single(i => i.Kind == ETrayItemKind.SharedSession);
+		Assert.Equal("Physics sandbox — controlled from Laptop", row.Text);
 	}
 
 	// A row that should not exist must be recognisable rather than plausible, so an offer to a machine that is
@@ -303,7 +326,7 @@ public class TrayMenuTests
 		};
 
 		var row = TrayMenu.Build(state).Single(i => i.Kind == ETrayItemKind.SharedSession);
-		Assert.Equal("Physics sandbox → a-machine-that-is-gone", row.Text);
+		Assert.Equal("Physics sandbox — controllable from a-machine-that-is-gone", row.Text);
 	}
 
 	// Offers settle into a fixed order so a row does not move out from under the pointer.
@@ -360,13 +383,14 @@ public class TrayMenuTests
 	{
 		var state = State("desktop", Peer("laptop", "Laptop")) with
 		{
+			Presence = new Dictionary<string, EPeerPresence> { ["laptop"] = EPeerPresence.Connected },
 			Offers = [new PeerOffer("share-1", "Physics sandbox")],
 		};
 
 		var row = ConnectRow(state);
 
 		Assert.True(row.Enabled);
-		Assert.Equal(TrayMenu.ConnectText, row.Text);
+		Assert.Equal("Control a session on Laptop…", row.Text);
 	}
 
 	// The command remains actionable so it can explain that a Copilot session must be opened first.

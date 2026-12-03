@@ -50,7 +50,7 @@ internal sealed class MachineForm : Form
 	{
 		var answer = MessageBox.Show(
 			this,
-			$"Forget \u201c{peer.DisplayName}\u201d?\n\nAnything shared with it stops immediately, and the two machines have to be paired again before they can work together.",
+			$"Forget \u201c{peer.DisplayName}\u201d?\n\nAnything it may control stops immediately, and the two machines have to be paired again before they can work together.",
 			"Forget a machine",
 			MessageBoxButtons.YesNo,
 			MessageBoxIcon.Warning,

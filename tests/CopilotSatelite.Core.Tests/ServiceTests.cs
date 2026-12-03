@@ -126,7 +126,7 @@ public sealed class ServiceTests : IDisposable
 		var share = desktop.Grants.CreateShare(Make.Session(), "laptop", "Physics sandbox");
 		var offers = await laptop.OffersAsync(m_cancel.Token);
 
-		Assert.Equal(share.ShareId, Assert.Single(offers).ShareId);
+		Assert.Equal(share.ShareId, Assert.Single(offers.Offers).ShareId);
 		Assert.True(Connected(laptop, "desktop"));
 	}
 

@@ -18,7 +18,7 @@ public interface IPeerChannel
 	bool Connected { get; }
 	string? DeviceId { get; }
 	Task SendAsync(Envelope message, CancellationToken cancel);
-	Task<IReadOnlyList<PeerOffer>> OffersAsync(CancellationToken cancel);
+	Task<OffersResult> OffersAsync(CancellationToken cancel);
 	Task<Binding> BindAsync(string share_id, SessionRef proxy, CancellationToken cancel);
 	Task RevokeAsync(string binding_id, string reason, CancellationToken cancel);
 }
@@ -111,7 +111,7 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 	public event Action? SessionsChanged;
 
 	// Reads the offers currently advertised by the connected peer.
-	public Task<IReadOnlyList<PeerOffer>> OffersAsync(CancellationToken cancel)
+	public Task<OffersResult> OffersAsync(CancellationToken cancel)
 	{
 		return m_peer.OffersAsync(cancel);
 	}
@@ -221,7 +221,7 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 				case EControlKind.Offers:
 				{
 					var offers = await m_peer.OffersAsync(cancel).ConfigureAwait(false);
-					await RespondAsync(channel, frame, new OffersResult(offers), cancel).ConfigureAwait(false);
+					await RespondAsync(channel, frame, offers, cancel).ConfigureAwait(false);
 					break;
 				}
 				case EControlKind.Bind:

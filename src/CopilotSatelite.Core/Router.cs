@@ -219,11 +219,11 @@ public sealed class PeerRouter(Store store, GrantBook grants, string device_id, 
 
 	// Offers are intentionally live rather than cached. A withdrawn share must disappear before another local
 	// session can bind to stale authority.
-	public async Task<IReadOnlyList<PeerOffer>> OffersAsync(CancellationToken cancel)
+	public async Task<OffersResult> OffersAsync(CancellationToken cancel)
 	{
 		var link = await LinkAsync(cancel).ConfigureAwait(false);
 		var result = await link.RequestAsync<PeerOffersRequest, PeerOffersResult>(EPeerFrameKind.Offers, new PeerOffersRequest(), cancel).ConfigureAwait(false);
-		return result.Offers;
+		return new OffersResult(link.Peer.DisplayName, result.Offers);
 	}
 
 	// The worker bridge creates the binding because it owns the share. This proxy bridge adopts the exact

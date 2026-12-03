@@ -48,15 +48,13 @@ public sealed class CopilotSessionNames
 	}
 }
 
-// Builds the display-only name used for a session offered to another machine.
+// Builds the display-only name of a session that another machine may control.
 public static class SharedSessionNames
 {
-	// Keeps the source session recognisable while distinguishing copies offered by different machines.
-	public static string Format(string? session_name, string machine_name)
+	// The session's own Copilot title. The machine it runs on is shown separately wherever the name is displayed, so it is not repeated here.
+	public static string Format(string? session_name)
 	{
 		// A missing Copilot title still needs a stable, human-readable fallback.
-		ArgumentException.ThrowIfNullOrWhiteSpace(machine_name);
-		var name = string.IsNullOrWhiteSpace(session_name) ? "Session" : session_name.Trim();
-		return $"{name} [{machine_name.Trim()}]";
+		return string.IsNullOrWhiteSpace(session_name) ? "Session" : session_name.Trim();
 	}
 }

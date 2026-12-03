@@ -37,7 +37,9 @@ public sealed record ControlFrame
 public sealed record ShareRequest(SessionRef Worker, string PeerDeviceId, string Label);
 public sealed record ShareResult(string ShareId);
 public sealed record UnshareRequest(string ShareId);
-public sealed record OffersResult(IReadOnlyList<PeerOffer> Offers);
+// The live offers of the connected paired machine, with the name that machine was paired under. The name comes from the
+// local pairing record rather than from the offers, so the other machine cannot choose how it is presented here.
+public sealed record OffersResult(string PeerName, IReadOnlyList<PeerOffer> Offers);
 public sealed record BindRequest(string ShareId, SessionRef Proxy);
 public sealed record BindResult(Binding Binding);
 

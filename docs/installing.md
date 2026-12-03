@@ -134,41 +134,44 @@ or until the relay settings change. It never falls back to any other relay.
 Pairing again with a machine that was paired by an earlier version is required after upgrading to
 0.7, because the older pairing records do not contain a relay address.
 
-## Sharing a session
+## Letting another machine control a session
 
 A Copilot session connects to the application by itself, as soon as it starts, provided the
 application was already running. There is nothing to register: any session started since the
-application did is available to share.
+application did can be controlled once you allow it.
 
-Once both machines are paired, right-click the tray icon and choose **Share a session…**. Pick a
-connected session and the machine. The other machine sees the current Copilot session title with
-the source machine appended, for example `Shared Session [LAPTOP-EXAMPLE]`; later title changes
-are reflected automatically.
+Once both machines are paired, right-click the tray icon and choose **Let {machine} control a
+session…**. Pick a connected session and the machine. The other machine sees the current Copilot
+session title; later title changes are reflected automatically. The tray row then reads
+`{title} — controllable from {machine}`, and `— controlled from {machine}` while a session there is
+in control.
 
-The session itself can do the same thing with `satelite_share`. It asks you to confirm the paired
-machine before creating the offer; the tray then keeps the offer aligned with the current session
-title.
+The session itself can do the same thing with `satelite_allow_control`. It asks you to confirm
+before allowing control; the tray then keeps the label aligned with the current session title.
 
 Sessions are listed by the identifiers their runtime gave them, which are not meaningful. With
 one session connected there is nothing to choose between; with several, the identifier is the
 only thing that tells them apart.
 
-In the existing Copilot session on the other machine:
+In the existing Copilot session on the other machine, either use the tray's **Control a session on
+{machine}…**, or:
 
-1. Use `satelite_offers` to list the live offers that machine is allowed to see.
-2. Use `satelite_bind` with the displayed `share_id`. Confirm the session label when Copilot asks.
-3. Type an ordinary text prompt. Binding selects the `satelite/remote` model automatically, so the
-   prompt runs in the shared session and its reply appears as the local assistant response.
+1. Use `satelite_controllable` to list the sessions this machine may control.
+2. Use `satelite_take_control` with the displayed `share_id`. Confirm the session label when
+   Copilot asks.
+3. Type an ordinary text prompt. Taking control selects the `satelite/remote` model and renames the
+   session `[OTHER-PC] - Session title`, so the prompt runs in the controlled session and its
+   reply appears as the local assistant response.
 4. Use `satelite_send` when explicit task submission is preferable, or `satelite_status` to inspect
    the connection without sending anything.
 
-Binding does not start a replacement agent or a new session. It connects the two Copilot sessions
-that are already open. The local session is a facade while the binding is active: the owning
-session receives each ordinary text prompt, performs its reasoning and tool work on the remote
-machine, and returns the final reply through the local model-provider request. The model that was
-selected before binding is restored when binding fails, is revoked, or becomes stale. A local
-tray restart preserves the binding and selected remote model while the extension keeps attempting
-to reconnect in the background.
+Taking control does not start a replacement agent or a new session. It connects the two Copilot
+sessions that are already open. The controlling session is a facade while control is active: the
+controlled session receives each ordinary text prompt, performs its reasoning and tool work on the
+remote machine, and returns the final reply through the local model-provider request. The model
+and session name that were in use before taking control are restored when it fails, is withdrawn,
+or becomes stale. A local tray restart preserves control and the selected remote model while the
+extension keeps attempting to reconnect in the background.
 
 This provider mode is experimental. Ordinary prompts may include image blobs totalling at most
 10 MiB of decoded image data; the MIME type and display name are preserved when the worker

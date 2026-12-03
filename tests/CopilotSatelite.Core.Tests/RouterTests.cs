@@ -165,7 +165,7 @@ public sealed class RouterTests : IDisposable
 		var desktop_serving = desktop.ServeAsync(desktop_link, ELinkRoute.Relayed, (_, _) => Task.CompletedTask, m_cancel.Token);
 		var laptop_serving = laptop.ServeAsync(laptop_link, ELinkRoute.Relayed, (_, _) => Task.CompletedTask, m_cancel.Token);
 
-		Assert.Empty(await offering);
+		Assert.Empty((await offering).Offers);
 		Assert.False(laptop.ConnectedDirectly);
 
 		desktop.Drop("laptop");
@@ -279,7 +279,7 @@ public sealed class RouterTests : IDisposable
 		using var __ = laptop;
 
 		var offers = await laptop.OffersAsync(m_cancel.Token);
-		var visible = Assert.Single(offers);
+		var visible = Assert.Single(offers.Offers);
 		Assert.Equal(offered.ShareId, visible.ShareId);
 		Assert.Equal("Physics sandbox", visible.Label);
 

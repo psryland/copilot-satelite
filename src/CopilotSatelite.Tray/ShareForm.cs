@@ -2,28 +2,25 @@ using CopilotSatelite.Core;
 
 namespace CopilotSatelite.Tray;
 
-// Offering one connected session to one paired machine.
+// Lets one paired machine control one connected session on this machine.
 //
 // A session is identified only by the ids its runtime gave it, which are not meaningful to a person, so the
-// current Copilot title is shown alongside the source machine. The ids are still shown, because with more than
+// current Copilot title is shown. The ids are still shown, because with more than
 // one session connected they are the only way to distinguish duplicate or missing titles.
 internal sealed class ShareForm : Form
 {
 	private readonly ComboBox m_sessions;
 	private readonly ComboBox m_machines;
 	private readonly TextBox m_label;
-	private readonly string m_machine_name;
 
 	// What the user agreed to, or null if they did not. The window reports the decision rather than carrying
 	// it out, so what is granted stays with the part of the application that owns the grants.
 	public (SessionRef worker, string device_id, string label)? Offer { get; private set; }
 
-	public ShareForm(IReadOnlyList<ConnectedSession> sessions, IReadOnlyList<PairedPeer> machines, string machine_name)
+	public ShareForm(IReadOnlyList<ConnectedSession> sessions, IReadOnlyList<PairedPeer> machines)
 	{
-		// The offer name belongs to the source session and source machine rather than to the destination.
-		ArgumentException.ThrowIfNullOrWhiteSpace(machine_name);
-		m_machine_name = machine_name;
-		DialogVisuals.Configure(this, "Share a session", new Size(520, 430));
+		// The choices are built before the layout so the derived name can be shown from the start.
+		DialogVisuals.Configure(this, "Let another machine control a session", new Size(520, 430));
 
 		m_sessions = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
 		m_machines = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
@@ -43,11 +40,11 @@ internal sealed class ShareForm : Form
 		m_sessions.SelectedIndex = 0;
 		m_machines.SelectedIndex = 0;
 
-		// The shared name follows the selected Copilot session instead of asking the user to maintain a second name.
+		// The name follows the selected Copilot session instead of asking the user to maintain a second name.
 		m_sessions.SelectedIndexChanged += (_, _) => RefreshLabel();
 		RefreshLabel();
 
-		var share = new Button { Text = "Share session" };
+		var share = new Button { Text = "Allow control" };
 		var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
 
 		share.Click += (_, _) => Agree();
@@ -67,22 +64,22 @@ internal sealed class ShareForm : Form
 		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 24F));
 		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 47F));
 		content.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-		content.Controls.Add(DialogVisuals.FieldLabel("Session to share"), 0, 0);
+		content.Controls.Add(DialogVisuals.FieldLabel("Session on this PC"), 0, 0);
 		content.Controls.Add(m_sessions, 0, 1);
-		content.Controls.Add(DialogVisuals.FieldLabel("Share with"), 0, 2);
+		content.Controls.Add(DialogVisuals.FieldLabel("Machine that may control it"), 0, 2);
 		content.Controls.Add(m_machines, 0, 3);
 		content.Controls.Add(DialogVisuals.FieldLabel("Name shown on the other PC"), 0, 4);
 		content.Controls.Add(m_label, 0, 5);
 		content.Controls.Add(
-			DialogVisuals.InformationPanel("The other PC can send work to this session and see its replies until you stop sharing."),
+			DialogVisuals.InformationPanel("A Copilot session on the other PC can send work to this session and see its replies until you withdraw control."),
 			0,
 			6);
 
 		Controls.Add(content);
 		Controls.Add(DialogVisuals.ActionBar(share, cancel));
 		Controls.Add(DialogVisuals.Header(
-			"Share a session",
-			"Choose what to share, who can use it, and the name they will see."));
+			"Let another machine control a session",
+			"Choose a session on this PC and the machine whose Copilot session may control it."));
 
 		AcceptButton = share;
 		CancelButton = cancel;
@@ -93,7 +90,7 @@ internal sealed class ShareForm : Form
 		// Recompute at acceptance so the returned value cannot lag behind the selected session.
 		var session = (SessionChoice)m_sessions.SelectedItem!;
 		var machine = (MachineChoice)m_machines.SelectedItem!;
-		Offer = (session.Session, machine.Peer.DeviceId, SharedSessionNames.Format(session.DisplayName, m_machine_name));
+		Offer = (session.Session, machine.Peer.DeviceId, SharedSessionNames.Format(session.DisplayName));
 		DialogResult = DialogResult.OK;
 		Close();
 	}
@@ -105,7 +102,7 @@ internal sealed class ShareForm : Form
 		if (m_sessions.SelectedItem is not SessionChoice session)
 			return;
 
-		m_label.Text = SharedSessionNames.Format(session.DisplayName, m_machine_name);
+		m_label.Text = SharedSessionNames.Format(session.DisplayName);
 	}
 
 	private sealed class MachineChoice(PairedPeer peer)

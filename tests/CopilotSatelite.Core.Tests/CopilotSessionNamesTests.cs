@@ -43,14 +43,14 @@ public sealed class CopilotSessionNamesTests : IDisposable
 		Assert.Null(names.Find(null));
 	}
 
-	// A remote offer should retain the Copilot title while making its source machine unambiguous.
+	// The name is the Copilot title alone, because the machine is shown separately wherever the name is displayed.
 	[Theory]
-	[InlineData("Shared Session", "LAPTOP-EXAMPLE", "Shared Session [LAPTOP-EXAMPLE]")]
-	[InlineData(null, "LAPTOP-EXAMPLE", "Session [LAPTOP-EXAMPLE]")]
-	public void Shared_names_combine_the_session_title_and_source_machine(string? session_name, string machine_name, string expected)
+	[InlineData(" Physics sandbox ", "Physics sandbox")]
+	[InlineData(null, "Session")]
+	public void Shared_names_are_the_session_title(string? session_name, string expected)
 	{
-		// Formatting trims metadata without inventing caller-specific naming rules.
-		Assert.Equal(expected, SharedSessionNames.Format(session_name, machine_name));
+		// Formatting trims metadata and falls back to a readable name when there is no title.
+		Assert.Equal(expected, SharedSessionNames.Format(session_name));
 	}
 
 	// Removes the isolated database once every connection has been disposed.

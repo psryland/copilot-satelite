@@ -137,6 +137,10 @@ internal sealed class TrayShell : IDisposable
 			Presence = m_bridge.Presence(),
 			Sessions = ConnectedSessions(),
 			Shares = [.. m_bridge.Shares],
+			ControlledShareIds = m_bridge.Grants.Bindings
+				.Where(binding => binding.State == EBindingState.Active)
+				.Select(binding => binding.Binding.ShareId)
+				.ToHashSet(),
 			Offers = [.. m_offers.Select(offer => offer.Offer)],
 			Adding = m_adding,
 		};
@@ -154,7 +158,7 @@ internal sealed class TrayShell : IDisposable
 		];
 	}
 
-	// Offers a session to a machine. The bridge decides whether the offer is allowed, so a session that
+	// Lets a machine control a session. The bridge decides whether the permission is allowed, so a session that
 	// disconnects between the menu opening and the window closing is refused rather than half granted.
 	private void ShareSession()
 	{
@@ -165,7 +169,7 @@ internal sealed class TrayShell : IDisposable
 		if (sessions.Length == 0 || machines.Length == 0)
 			return;
 
-		using var window = new ShareForm(sessions, machines, m_identity.DisplayName);
+		using var window = new ShareForm(sessions, machines);
 		window.ShowDialog();
 		if (window.Offer is not { } offer)
 			return;
@@ -177,7 +181,7 @@ internal sealed class TrayShell : IDisposable
 		catch (ProtocolException error)
 		{
 			MessageBox.Show(
-				$"That session could not be shared.\n\n{error.Message}",
+				$"The other machine could not be allowed to control that session.\n\n{error.Message}",
 				"Copilot Satelite",
 				MessageBoxButtons.OK,
 				MessageBoxIcon.Warning);
@@ -186,7 +190,7 @@ internal sealed class TrayShell : IDisposable
 		Rebuild();
 	}
 
-	// Keeps active offer labels aligned with the current Copilot title of their source session.
+	// Keeps the label of each controllable session aligned with its current Copilot title.
 	private bool SynchronizeShareNames()
 	{
 		// A temporarily unavailable metadata database must not replace a useful existing label with a fallback.
@@ -199,7 +203,7 @@ internal sealed class TrayShell : IDisposable
 			if (!sessions.TryGetValue(share.Worker, out var session))
 				continue;
 
-			var label = SharedSessionNames.Format(session.DisplayName, m_identity.DisplayName);
+			var label = SharedSessionNames.Format(session.DisplayName);
 			changed |= m_bridge.RenameShare(share.ShareId, label);
 		}
 		return changed;
@@ -226,17 +230,17 @@ internal sealed class TrayShell : IDisposable
 			}
 
 			var offers = await m_bridge.OffersAsync(m_running.Token);
-			m_offers = [.. offers.Select(offer => new AvailableOffer(offer, peer))];
+			m_offers = [.. offers.Offers.Select(offer => new AvailableOffer(offer, peer))];
 
 			var new_offers = m_offers.Where(offer => m_seen_offers.Add(offer.Offer.ShareId)).ToArray();
 			if (notify && new_offers.Length != 0)
 			{
 				m_icon.BalloonTipTitle = new_offers.Length == 1
-					? "Shared Copilot session available"
-					: $"{new_offers.Length} shared Copilot sessions available";
+					? $"You can control a session on {peer.DisplayName}"
+					: $"You can control {new_offers.Length} sessions on {peer.DisplayName}";
 				m_icon.BalloonTipText = new_offers.Length == 1
-					? $"\u201c{new_offers[0].Offer.Label}\u201d is available. Click to connect."
-					: $"{peer.DisplayName} shared sessions with you. Click to choose one.";
+					? $"\u201c{new_offers[0].Offer.Label}\u201d on {peer.DisplayName} can be controlled from here. Click to take control."
+					: $"{peer.DisplayName} lets you control some of its sessions. Click to choose one.";
 				m_icon.ShowBalloonTip(7000);
 			}
 
@@ -253,7 +257,7 @@ internal sealed class TrayShell : IDisposable
 		}
 		catch (Exception error)
 		{
-			System.Diagnostics.Trace.TraceWarning($"Could not refresh shared Copilot sessions: {error}");
+			System.Diagnostics.Trace.TraceWarning($"Could not refresh the sessions available to control: {error}");
 		}
 		finally
 		{
@@ -261,15 +265,15 @@ internal sealed class TrayShell : IDisposable
 		}
 	}
 
-	// Connects a live remote offer through the local Copilot session selected by the user.
+	// Makes the local Copilot session selected by the user control a session on another machine.
 	private async void ConnectSession()
 	{
 		var offers = m_offers.ToArray();
 		if (offers.Length == 0)
 		{
 			MessageBox.Show(
-				"No shared sessions are currently available. Ask the other PC to share a session, then try again.",
-				"Connect to a shared session",
+				$"No sessions are currently available to control. On the other PC, choose \u201cLet {m_identity.DisplayName} control a session\u201d, then try again.",
+				"Control a session on another machine",
 				MessageBoxButtons.OK,
 				MessageBoxIcon.Information);
 			return;
@@ -279,7 +283,7 @@ internal sealed class TrayShell : IDisposable
 		if (sessions.Length == 0)
 		{
 			MessageBox.Show(
-				"Open a Copilot session first, then return here and choose Connect to a shared session.",
+				"Open a Copilot session on this PC first. That session will control the other machine's session.",
 				"Open a Copilot session",
 				MessageBoxButtons.OK,
 				MessageBoxIcon.Information);
@@ -301,8 +305,8 @@ internal sealed class TrayShell : IDisposable
 				connection.offer.Peer.DisplayName,
 				timeout.Token);
 			m_offers.RemoveAll(offer => offer.Offer.ShareId == connection.offer.Offer.ShareId);
-			m_icon.BalloonTipTitle = "Shared session connected";
-			m_icon.BalloonTipText = $"The selected Copilot session is now connected to \u201c{connection.offer.Offer.Label}\u201d.";
+			m_icon.BalloonTipTitle = $"Controlling a session on {connection.offer.Peer.DisplayName}";
+			m_icon.BalloonTipText = $"The selected Copilot session now controls \u201c{connection.offer.Offer.Label}\u201d on {connection.offer.Peer.DisplayName}.";
 			m_icon.ShowBalloonTip(5000);
 			await RefreshOffersAsync(notify: false);
 		}
@@ -313,15 +317,15 @@ internal sealed class TrayShell : IDisposable
 		{
 			MessageBox.Show(
 				"The selected Copilot session did not answer. Reload its extensions, then try again.",
-				"Connect to a shared session",
+				"Control a session on another machine",
 				MessageBoxButtons.OK,
 				MessageBoxIcon.Warning);
 		}
 		catch (Exception error)
 		{
 			MessageBox.Show(
-				$"The shared session could not be connected.\n\n{error.Message}",
-				"Connect to a shared session",
+				$"The other machine's session could not be controlled.\n\n{error.Message}",
+				"Control a session on another machine",
 				MessageBoxButtons.OK,
 				MessageBoxIcon.Warning);
 		}
@@ -329,13 +333,13 @@ internal sealed class TrayShell : IDisposable
 		Rebuild();
 	}
 
-	// Withdraws an offer. It is confirmed because the other machine may be part way through work that this
-	// stops, and the row it is reached from is a single click away.
+	// Withdraws another machine's permission to control a session. It is confirmed because the other machine may be part way through work
+	// that this stops, and the row it is reached from is a single click away.
 	private async void StopSharing(string share_id, string description)
 	{
 		var answer = MessageBox.Show(
-			$"Stop sharing \u201c{description}\u201d?\n\nAnything the other machine is doing through it stops, and it has to be shared again before that machine can send more work.",
-			"Stop sharing",
+			$"Withdraw control of \u201c{description}\u201d?\n\nAnything the other machine is doing through it stops, and it has to be allowed again before that machine can send more work.",
+			"Withdraw control",
 			MessageBoxButtons.YesNo,
 			MessageBoxIcon.Warning,
 			MessageBoxDefaultButton.Button2);
@@ -349,7 +353,7 @@ internal sealed class TrayShell : IDisposable
 			catch (Exception error)
 			{
 				MessageBox.Show(
-					$"The session was no longer shared locally, but the other machine could not be notified immediately.\n\n{error.Message}",
+					$"Control was withdrawn on this PC, but the other machine could not be notified immediately.\n\n{error.Message}",
 					"Copilot Satelite",
 					MessageBoxButtons.OK,
 					MessageBoxIcon.Warning);

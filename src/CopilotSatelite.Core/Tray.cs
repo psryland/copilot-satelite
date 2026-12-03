@@ -41,8 +41,11 @@ public sealed record TrayState
 	// The sessions connected to this machine's bridge right now, which are the ones that can be offered.
 	public IReadOnlyList<ConnectedSession> Sessions { get; init; } = [];
 
-	// The sessions already offered to a machine.
+	// The sessions another machine has been allowed to control.
 	public IReadOnlyList<Share> Shares { get; init; } = [];
+
+	// The shares that another machine's session is actively controlling now, as opposed to merely being allowed to.
+	public IReadOnlySet<string> ControlledShareIds { get; init; } = new HashSet<string>();
 
 	// Offers currently available from the connected paired machine.
 	public IReadOnlyList<PeerOffer> Offers { get; init; } = [];
@@ -58,12 +61,13 @@ public static class TrayMenu
 	public const string AddText = "Add a machine…";
 	public const string AddingText = "Adding a machine…";
 	public const string NoneText = "No machines added yet";
-	public const string ShareText = "Share a session…";
-	public const string ConnectText = "Connect to a shared session…";
-	public const string NoOffersText = "No shared sessions available";
+	public const string NoOffersText = "No sessions available to control";
 	public const string NoSessionsText = "No sessions connected";
-	public const string AllSessionsSharedText = "All connected sessions are already shared";
-	public const string NoMachineToShareWithText = "Add a machine before sharing a session";
+	public const string AllSessionsSharedText = "All connected sessions can already be controlled";
+	public const string NoMachineToShareWithText = "Add a machine before letting it control a session";
+
+	// Used in place of a machine name when more than one machine could be meant.
+	public const string AnotherMachineText = "another machine";
 	public const string RelayText = "Relay settings…";
 	public const string QuitText = "Quit";
 
@@ -98,21 +102,21 @@ public static class TrayMenu
 
 		items.Add(new TrayItem(ETrayItemKind.Separator, string.Empty, Enabled: false));
 
-		// What has been offered comes before the offer row, so the standing state is read first and the
-		// action last. Each row opens what the offer is, which is also where it can be withdrawn.
+		// What other machines may control comes before the row that allows more, so the standing state is read first
+		// and the action last. Each row opens what the permission is, which is also where it can be withdrawn.
 		foreach (var share in state.Shares.OrderBy(s => s.Label, StringComparer.OrdinalIgnoreCase).ThenBy(s => s.ShareId, StringComparer.Ordinal))
 			items.Add(new TrayItem(ETrayItemKind.SharedSession, Describe(share, state), Enabled: true, share.PeerDeviceId, share.ShareId));
 
-		// Offering is disabled with the reason in the row rather than hidden, so a user looking for it finds
+		// Allowing control is disabled with the reason in the row rather than hidden, so a user looking for it finds
 		// out what is missing instead of concluding the feature is not there.
 		var (can_share, why_not) = CanShare(state);
-		items.Add(new TrayItem(ETrayItemKind.ShareSession, can_share ? ShareText : why_not, can_share));
+		items.Add(new TrayItem(ETrayItemKind.ShareSession, can_share ? AllowControlText(state) : why_not, can_share));
 
 		items.Add(new TrayItem(ETrayItemKind.Separator, string.Empty, Enabled: false));
 
-		// Connecting is visible even when no offer exists, so users looking for an incoming share learn where
-		// it will appear instead of needing to know about the extension's bind command.
-		items.Add(new TrayItem(ETrayItemKind.ConnectSession, state.Offers.Count != 0 ? ConnectText : NoOffersText, state.Offers.Count != 0));
+		// Taking control is visible even when nothing is offered, so users looking for it learn where it will appear
+		// instead of needing to know about the extension's tools.
+		items.Add(new TrayItem(ETrayItemKind.ConnectSession, state.Offers.Count != 0 ? TakeControlText(state) : NoOffersText, state.Offers.Count != 0));
 		items.Add(new TrayItem(ETrayItemKind.Separator, string.Empty, Enabled: false));
 
 		// Offering to add a second machine while one is already being added would start a competing
@@ -138,16 +142,39 @@ public static class TrayMenu
 		if (state.Sessions.All(session => state.Shares.Any(share => share.Worker == session.Session)))
 			return (false, AllSessionsSharedText);
 
-		return (true, ShareText);
+		return (true, string.Empty);
+	}
+
+	// The row that lets a paired machine control one of this machine's sessions. It names the machine whenever only one could be meant.
+	public static string AllowControlText(TrayState state)
+	{
+		// A single paired machine is the only one that can be meant.
+		ArgumentNullException.ThrowIfNull(state);
+		var machine = state.Peers.Count == 1 ? state.Peers[0].DisplayName : AnotherMachineText;
+		return $"Let {machine} control a session…";
+	}
+
+	// The row that takes control of a session offered by a connected machine. It names that machine when exactly one is connected.
+	public static string TakeControlText(TrayState state)
+	{
+		// Offers are only fetched from a connected machine, so a single connected machine is their source.
+		ArgumentNullException.ThrowIfNull(state);
+		var connected = state.Peers.Where(p => PresenceOf(state, p.DeviceId) == EPeerPresence.Connected).ToArray();
+		var machine = connected.Length == 1 ? connected[0].DisplayName : AnotherMachineText;
+		return $"Control a session on {machine}…";
 	}
 
 	private static string Describe(Share share, TrayState state)
 	{
-		// A machine that has been forgotten should have taken its offers with it. Naming the identifier rather
+		// A machine that has been forgotten should have taken its permissions with it. Naming the identifier rather
 		// than inventing a name means a row that should not exist is recognisable instead of plausible.
 		var peer = state.Peers.FirstOrDefault(p => p.DeviceId == share.PeerDeviceId);
 		var machine = peer?.DisplayName ?? share.PeerDeviceId;
-		return $"{share.Label} → {machine}";
+
+		// Being allowed to control a session is not the same as controlling it, so the row says which is true now.
+		return state.ControlledShareIds.Contains(share.ShareId)
+			? $"{share.Label} — controlled from {machine}"
+			: $"{share.Label} — controllable from {machine}";
 	}
 
 	// The hover text. It says how many machines are reachable rather than naming one, because a name long

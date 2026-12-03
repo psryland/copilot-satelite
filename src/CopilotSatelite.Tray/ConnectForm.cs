@@ -2,18 +2,19 @@ using CopilotSatelite.Core;
 
 namespace CopilotSatelite.Tray;
 
-// Selects one incoming offer and the existing local Copilot session that will drive it.
+// Selects one session on another machine and the existing local Copilot session that will control it.
 internal sealed class ConnectForm : Form
 {
 	private readonly ComboBox m_offers;
 	private readonly ComboBox m_sessions;
 
-	// What the user agreed to connect, or null if the dialog was cancelled.
+	// What the user agreed to control, or null if the dialog was cancelled.
 	public (AvailableOffer offer, SessionRef proxy)? Connection { get; private set; }
 
 	public ConnectForm(IReadOnlyList<AvailableOffer> offers, IReadOnlyList<ConnectedSession> sessions)
 	{
-		DialogVisuals.Configure(this, "Connect to a shared session", new Size(520, 390));
+		// Both lists are sorted by name so the dialog reads the same way each time it opens.
+		DialogVisuals.Configure(this, "Control a session on another machine", new Size(520, 390));
 
 		m_offers = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
 		m_sessions = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
@@ -33,7 +34,7 @@ internal sealed class ConnectForm : Form
 		m_offers.SelectedIndex = 0;
 		m_sessions.SelectedIndex = 0;
 
-		var connect = new Button { Text = "Connect" };
+		var connect = new Button { Text = "Take control" };
 		var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
 		connect.Click += (_, _) => Agree();
 
@@ -49,20 +50,20 @@ internal sealed class ConnectForm : Form
 		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 24F));
 		content.RowStyles.Add(new RowStyle(SizeType.Absolute, 47F));
 		content.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-		content.Controls.Add(DialogVisuals.FieldLabel("Shared session"), 0, 0);
+		content.Controls.Add(DialogVisuals.FieldLabel("Session to control"), 0, 0);
 		content.Controls.Add(m_offers, 0, 1);
-		content.Controls.Add(DialogVisuals.FieldLabel("Use this Copilot session"), 0, 2);
+		content.Controls.Add(DialogVisuals.FieldLabel("Control it from this Copilot session on this PC"), 0, 2);
 		content.Controls.Add(m_sessions, 0, 3);
 		content.Controls.Add(
-			DialogVisuals.InformationPanel("Work and questions from the shared session will appear in the selected local conversation."),
+			DialogVisuals.InformationPanel("Prompts in the selected local session run on the other machine, and its replies and questions appear here. The local session is renamed to show which machine it controls."),
 			0,
 			4);
 
 		Controls.Add(content);
 		Controls.Add(DialogVisuals.ActionBar(connect, cancel));
 		Controls.Add(DialogVisuals.Header(
-			"Connect to a shared session",
-			"Choose what was shared with you and which local conversation should control it."));
+			"Control a session on another machine",
+			"Choose the session to control and the local Copilot session that will control it."));
 
 		AcceptButton = connect;
 		CancelButton = cancel;
@@ -84,8 +85,8 @@ internal sealed class ConnectForm : Form
 
 		public override string ToString()
 		{
-			// The shared label already includes its source machine.
-			return Available.Offer.Label;
+			// The label is the session's own title, so the machine it runs on is added here.
+			return $"{Available.Offer.Label} — on {Available.Peer.DisplayName}";
 		}
 	}
 }

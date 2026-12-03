@@ -184,7 +184,7 @@ export class SessionRuntime
 			throw new Error("The paired machine is not connected.");
 
 		if (binding?.state !== "active")
-			throw new Error("The shared-session binding is no longer active.");
+			throw new Error("This session no longer controls the other session; its binding is no longer active.");
 
 		const task = ValidateRemoteRequest(remote_request);
 
@@ -546,7 +546,7 @@ export class SessionRuntime
 		{
 			// Exporting a request that cannot be tied to shared work would show a remote human something from a
 			// conversation they were never given.
-			await this.m_session.log("Satelite could not tell which shared task this question belongs to, so it was not sent to the other machine. Answer it here.", { level: "warning" });
+			await this.m_session.log("Satelite could not tell which task from the controlling machine this question belongs to, so it was not sent there. Answer it here.", { level: "warning" });
 			return;
 		}
 

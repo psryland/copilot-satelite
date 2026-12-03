@@ -26,9 +26,9 @@ internal sealed class FakePeer : IPeerChannel
 		return Task.CompletedTask;
 	}
 
-	public Task<IReadOnlyList<PeerOffer>> OffersAsync(CancellationToken cancel)
+	public Task<OffersResult> OffersAsync(CancellationToken cancel)
 	{
-		return Task.FromResult(Offers);
+		return Task.FromResult(new OffersResult("Laptop", Offers));
 	}
 
 	public Task<Binding> BindAsync(string share_id, SessionRef proxy, CancellationToken cancel)
@@ -171,7 +171,9 @@ public sealed class HostTests : IAsyncLifetime
 		var frame = await client.RequestAsync(EControlKind.Offers, new { }, m_cancel.Token);
 
 		Assert.Equal(EControlKind.Result, frame.Kind);
-		Assert.Equal([offer], Control.Read<OffersResult>(frame).Offers);
+		var result = Control.Read<OffersResult>(frame);
+		Assert.Equal([offer], result.Offers);
+		Assert.Equal("Laptop", result.PeerName);
 	}
 
 	[Fact]

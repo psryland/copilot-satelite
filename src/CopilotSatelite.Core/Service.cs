@@ -101,7 +101,7 @@ public sealed class BridgeService : IDisposable
 	public event Action? SessionsChanged;
 
 	// Reads the live offers from the connected paired machine.
-	public Task<IReadOnlyList<PeerOffer>> OffersAsync(CancellationToken cancel = default)
+	public Task<OffersResult> OffersAsync(CancellationToken cancel = default)
 	{
 		return m_host.OffersAsync(cancel);
 	}

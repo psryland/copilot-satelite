@@ -143,13 +143,15 @@ export class RemoteModelProvider
 	}
 }
 
-// Saves and restores the user's selected model around a remote binding.
-export class RemoteModelMode
+// Puts a session into, and back out of, controlling a session on another machine. The model and the session name always change
+// together, so a session never routes prompts to another machine without saying so, and never claims to when it does not.
+export class ControlMode
 {
 	constructor(session)
 	{
 		this.m_session = session;
-		this.m_previous = null;
+		this.m_previous_model = null;
+		this.m_previous_name = null;
 		this.m_active = false;
 	}
 
@@ -158,35 +160,57 @@ export class RemoteModelMode
 		return this.m_active;
 	}
 
-	// Selects the Satelite provider for the next turn while retaining the exact prior model settings.
-	async Activate()
+	// Selects the Satelite provider for the next turn and renames the session after the controlled one, retaining the exact
+	// prior model settings and name.
+	async Activate(peer_name, label)
 	{
 		if (this.m_active)
 			return;
 
-		this.m_previous = await this.m_session.rpc.model.getCurrent();
+		// The previous state is captured before anything changes, so Restore always has a complete record to return to.
+		this.m_previous_model = await this.m_session.rpc.model.getCurrent();
+		this.m_previous_name = (await this.m_session.rpc.name.get()).name;
 		await this.m_session.setModel(RemoteModelSelection);
+		await this.m_session.rpc.name.set({ name: ControllingName(peer_name, label) });
 		this.m_active = true;
 	}
 
-	// Restores the model that was active before the remote session was connected.
+	// Restores the model and name that were active before control started.
 	async Restore()
 	{
 		if (!this.m_active)
 			return;
 
-		const previous = this.m_previous;
-		this.m_previous = null;
+		// The state is cleared first, so a failed restore cannot be repeated against a later activation's record.
+		const previous_model = this.m_previous_model;
+		const previous_name = this.m_previous_name;
+		this.m_previous_model = null;
+		this.m_previous_name = null;
 		this.m_active = false;
-		if (!previous?.modelId)
+
+		// A session that had no name has nothing to return to, so the controlling name stays until Copilot or the user replaces it.
+		if (previous_name)
+			await this.m_session.rpc.name.set({ name: previous_name });
+
+		if (!previous_model?.modelId)
 			return;
 
-		await this.m_session.setModel(previous.modelId, {
-			reasoningEffort: previous.reasoningEffort,
-			contextTier: previous.contextTier,
-			...(previous.modelId === "auto" ? { autoTier: previous.autoTier ?? null } : {}),
+		await this.m_session.setModel(previous_model.modelId, {
+			reasoningEffort: previous_model.reasoningEffort,
+			contextTier: previous_model.contextTier,
+			...(previous_model.modelId === "auto" ? { autoTier: previous_model.autoTier ?? null } : {}),
 		});
 	}
+}
+
+// The name of a session while it controls the session called label on the machine called peer_name. Copilot session names
+// are limited to 100 characters with no control characters or double quotes, so those are replaced and the result truncated.
+export function ControllingName(peer_name, label)
+{
+	// Replacing rather than rejecting keeps a usable name for any title the other machine reports.
+	const clean = text => String(text ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replaceAll("\"", "'").trim();
+	const name = `[${clean(peer_name) || "another machine"}] - ${clean(label) || "Session"}`;
+	return name.length <= 100 ? name : `${name.slice(0, 99).trimEnd()}…`;
 }
 
 // Reads the provider request body supplied by the trusted loopback Copilot runtime.
