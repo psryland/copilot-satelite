@@ -1,0 +1,3 @@
+scripts:
+  - name: Run tray (Debug)
+    command: pwsh -NoProfile -ExecutionPolicy Bypass -File tools/Run-Debug.ps1
