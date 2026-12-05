@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 // The control version this client speaks. It must equal Control.Version in CopilotSatelite.Core/Control.cs, not the
 // machine-to-machine Protocol.Version. A bridge on a different version refuses the frame rather than guessing at its
 // meaning, so a mismatch is reported instead of half-working.
-export const Version = 6;
+export const Version = 7;
 
 export function NewId()
 {

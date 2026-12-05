@@ -9,7 +9,6 @@ public enum EBindingState
 {
 	Active,
 	Revoked,
-	Fenced,
 }
 
 // A share is the worker's explicit offer of one session to one peer. Local extension registration alone
@@ -252,28 +251,6 @@ public sealed class GrantBook
 		}
 	}
 
-	// A reload replaces one side's instance while keeping its session. The old generation loses authority
-	// immediately; it is never silently carried over to the new one.
-	public void FenceGeneration(SessionRef replaced)
-	{
-		lock (m_lock)
-		{
-			foreach (var (id, record) in m_bindings.ToArray())
-			{
-				if (record.State != EBindingState.Active)
-					continue;
-
-				var affected = record.Binding.Proxy == replaced || record.Binding.Worker == replaced;
-				if (affected)
-				{
-					var fenced = record with { State = EBindingState.Fenced, Reason = "generation_replaced" };
-					m_store?.SaveBinding(fenced);
-					m_bindings[id] = fenced;
-				}
-			}
-		}
-	}
-
 	public void Revoke(string binding_id, string reason)
 	{
 		lock (m_lock)
@@ -318,10 +295,6 @@ public sealed class GrantBook
 			case EBindingState.Revoked:
 			{
 				throw new ProtocolException($"Binding revoked ({record.Reason}); it cannot carry further work.");
-			}
-			case EBindingState.Fenced:
-			{
-				throw new ProtocolException($"Binding fenced ({record.Reason}); the session generation it authorized has been replaced.");
 			}
 			case EBindingState.Active:
 			{

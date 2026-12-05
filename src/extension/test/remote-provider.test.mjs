@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { ControllingName, LatestUserRequest, MaxImageBytes, NormalizePrompt, RemoteModel, RemoteModelProvider, RemoteModelSelection, RemoteProxyAgent, ControlMode, ValidateRemoteRequest } from "../remote-provider.mjs";
@@ -202,6 +205,75 @@ test("control mode restores the default agent, exact model and name selected bef
 		{ model: "auto", options: { reasoningEffort: "high", contextTier: "long_context", autoTier: "intelligence" } },
 	]);
 	assert.equal(mode.Active, false);
+});
+
+// A fake session whose selections are recorded in order. Its model and name start as the given values.
+function RecordingSession(selected, model, name)
+{
+	// Each switch commits immediately, as the native runtime reports outside a turn.
+	let current_model = model;
+	return {
+		rpc: {
+			model: {
+				getCurrent: async () => current_model,
+				switchTo: async ({ modelId, ...options }) =>
+				{
+					selected.push({ model: modelId, options });
+					current_model = { modelId };
+					return { modelId };
+				},
+			},
+			agent: {
+				getCurrent: async () => ({ agent: null }),
+				select: async ({ name }) => selected.push({ agent: name }),
+				deselect: async () => selected.push({ agent: null }),
+			},
+			name: {
+				get: async () => ({ name }),
+				set: async ({ name }) => selected.push({ name }),
+			},
+		},
+	};
+}
+
+test("control mode restores the selections from before control after the session restarts", async () =>
+{
+	// Each run of the session has its own control mode, sharing only the state file.
+	const state_path = join(mkdtempSync(join(tmpdir(), "satelite-")), "sessions", "s.json");
+	await new ControlMode(RecordingSession([], { modelId: "gpt-5" }, "Planning"), state_path).Activate("DESKTOP", "Sandbox");
+
+	// The restarted run is already in remote mode, so its current selections must not become the ones restored.
+	const selected = [];
+	const mode = new ControlMode(RecordingSession(selected, { modelId: RemoteModelSelection }, "[DESKTOP] - Sandbox"), state_path);
+	await mode.Resume("DESKTOP", "Sandbox");
+	await mode.Restore();
+
+	assert.deepEqual(selected, [
+		{ agent: RemoteProxyAgent.name },
+		{ model: RemoteModelSelection, options: {} },
+		{ name: "[DESKTOP] - Sandbox" },
+		{ name: "Planning" },
+		{ agent: null },
+		{ model: "gpt-5", options: { reasoningEffort: undefined, contextTier: undefined } },
+	]);
+	assert.equal(existsSync(state_path), false);
+});
+
+test("a session left in control mode by an earlier run returns to its own selections once it controls nothing", async () =>
+{
+	// An earlier run activated control and then ended without restoring.
+	const state_path = join(mkdtempSync(join(tmpdir(), "satelite-")), "s.json");
+	await new ControlMode(RecordingSession([], { modelId: "gpt-5" }, "Planning"), state_path).Activate("DESKTOP", "Sandbox");
+
+	const selected = [];
+	await new ControlMode(RecordingSession(selected, { modelId: RemoteModelSelection }, "[DESKTOP] - Sandbox"), state_path).Release();
+
+	assert.deepEqual(selected, [
+		{ name: "Planning" },
+		{ agent: null },
+		{ model: "gpt-5", options: { reasoningEffort: undefined, contextTier: undefined } },
+	]);
+	assert.equal(existsSync(state_path), false);
 });
 
 test("controlling names are always valid Copilot session names", () =>

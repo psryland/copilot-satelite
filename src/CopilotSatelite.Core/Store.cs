@@ -341,9 +341,9 @@ public sealed class Store : IDisposable
 				return;
 
 			// A late result from a send that was already in flight must not resurrect a message whose authority
-			// has since been withdrawn: fencing and revocation are terminal, and overwriting them with a
-			// retryable transport error would be permanently misleading.
-			if (row.Transport is ETransportState.GenerationInvalidated or ETransportState.Revoked)
+			// has since been withdrawn: revocation is terminal, and overwriting it with a retryable transport error
+			// would be permanently misleading.
+			if (row.Transport is ETransportState.Revoked)
 				return;
 
 			Update(message_id, state, row.Delivery, detail);
@@ -441,26 +441,6 @@ public sealed class Store : IDisposable
 		}
 	}
 
-	// When a session generation is replaced, its unsent work loses authority. The reason is recorded distinctly
-	// from a transport failure so an operator is never invited to expect an automatic retry that cannot happen.
-	public int InvalidateGeneration(SessionRef replaced, string reason)
-	{
-		lock (m_lock)
-		{
-			using var command = m_db.CreateCommand();
-			command.CommandText = """
-				update messages
-				set transport = 'GenerationInvalidated', delivery = 'Invalidated', detail = $detail
-				where source_session_id = $session and source_instance_id = $instance
-				  and transport in ('Queued', 'TransportFailed')
-				""";
-			command.Parameters.AddWithValue("$session", replaced.SessionId);
-			command.Parameters.AddWithValue("$instance", replaced.InstanceId);
-			command.Parameters.AddWithValue("$detail", reason);
-			return command.ExecuteNonQuery();
-		}
-	}
-
 	// The highest sequence for which this side holds an unbroken run from the start of the stream. A gap stops
 	// the watermark, so a peer resuming from it re-sends the gap rather than assuming the later arrivals imply
 	// the earlier ones were received.
@@ -495,7 +475,7 @@ public sealed class Store : IDisposable
 	}
 
 	// What to re-send to a peer that resumed from the given watermark. Messages whose authority was withdrawn are
-	// deliberately excluded: a reconnect must not become a way for fenced or revoked work to reach the peer.
+	// deliberately excluded: a reconnect must not become a way for revoked work to reach the peer.
 	public IReadOnlyList<StoredMessage> Replay(string binding_id, string direction, long after_sequence)
 	{
 		lock (m_lock)
@@ -506,7 +486,7 @@ public sealed class Store : IDisposable
 				       source_session_id, source_instance_id
 				from messages
 				where binding_id = $binding and direction = $direction and sequence > $after
-				  and transport not in ('GenerationInvalidated', 'Revoked')
+				  and transport != 'Revoked'
 				  and delivery != 'AdmissionUnknown'
 				order by sequence, rowid
 				""";

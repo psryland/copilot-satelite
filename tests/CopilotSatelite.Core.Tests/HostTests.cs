@@ -652,6 +652,35 @@ public sealed class HostTests : IAsyncLifetime
 		Assert.Equal(1, reported.Pending);
 	}
 
+	// A session that connects again, such as after Copilot restarts, learns the role the bridge still holds for it.
+	[Fact]
+	public async Task Resume_reports_each_session_its_role_binding_and_counterpart()
+	{
+		var proxy = Make.Session();
+		var worker = Make.Session();
+		var offered = Make.Session();
+		var binding = ShareAndBind(worker, proxy);
+		m_grants.CreateShare(offered, "peer-device", "Waiting session");
+
+		// Each end of the binding sees the other, and a session that is only offered is a worker with no binding.
+		using var proxy_client = await JoinAsync(proxy);
+		var as_proxy = Control.Read<ResumeResult>(await proxy_client.RequestAsync(EControlKind.Resume, new object(), m_cancel.Token));
+		Assert.Equal(new ResumeResult(ESessionRole.Proxy, binding.BindingId, worker, "peer-device", as_proxy.PeerName, "Laptop session"), as_proxy);
+
+		using var worker_client = await JoinAsync(worker);
+		var as_worker = Control.Read<ResumeResult>(await worker_client.RequestAsync(EControlKind.Resume, new object(), m_cancel.Token));
+		Assert.Equal(ESessionRole.Worker, as_worker.Role);
+		Assert.Equal(proxy, as_worker.Counterpart);
+
+		using var offered_client = await JoinAsync(offered);
+		var as_offered = Control.Read<ResumeResult>(await offered_client.RequestAsync(EControlKind.Resume, new object(), m_cancel.Token));
+		Assert.Equal(new ResumeResult(ESessionRole.Worker, null, null, null, null, "Waiting session"), as_offered);
+
+		using var other_client = await JoinAsync(Make.Session());
+		var as_other = Control.Read<ResumeResult>(await other_client.RequestAsync(EControlKind.Resume, new object(), m_cancel.Token));
+		Assert.Equal(ESessionRole.None, as_other.Role);
+	}
+
 	// Waits for the host's read loop to catch up rather than assuming a frame written by the client has already
 	// been processed, which would make these assertions a race.
 	private async Task WaitForDeliveryAsync(string message_id, EDeliveryState expected)

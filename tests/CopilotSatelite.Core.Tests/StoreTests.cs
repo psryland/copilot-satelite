@@ -133,41 +133,6 @@ public sealed class StoreTests : IDisposable
 	}
 
 	[Fact]
-	public void Work_queued_by_a_replaced_generation_is_fenced_rather_than_retried()
-	{
-		using var store = new Store(m_path);
-		var source = Make.Session();
-		var message = Make.Envelope(source: source);
-		store.Enqueue(message, "outbound");
-
-		var fenced = store.InvalidateGeneration(source, "sender reloaded");
-
-		Assert.Equal(1, fenced);
-		var row = store.Find(message.MessageId)!;
-		Assert.Equal(ETransportState.GenerationInvalidated, row.Transport);
-		Assert.Equal(EDeliveryState.Invalidated, row.Delivery);
-		Assert.Empty(store.Pending(message.BindingId, "outbound"));
-	}
-
-	// This is the defect the M1 spike exposed live: an in-flight send completing after the fence overwrote the
-	// fencing reason with an ordinary transport error, leaving a permanently misleading record.
-	[Fact]
-	public void A_late_transport_result_cannot_overwrite_the_reason_a_message_was_fenced()
-	{
-		using var store = new Store(m_path);
-		var source = Make.Session();
-		var message = Make.Envelope(source: source);
-		store.Enqueue(message, "outbound");
-		store.InvalidateGeneration(source, "sender reloaded");
-
-		store.TransportResult(message.MessageId, ETransportState.TransportFailed, "HttpRequestException");
-
-		var row = store.Find(message.MessageId)!;
-		Assert.Equal(ETransportState.GenerationInvalidated, row.Transport);
-		Assert.Equal("sender reloaded", row.Detail);
-	}
-
-	[Fact]
 	public void A_malformed_envelope_never_reaches_the_store()
 	{
 		using var store = new Store(m_path);

@@ -98,22 +98,6 @@ public sealed class ResumeTests : IDisposable
 		Assert.Equal(3, store.Replay(binding_id, "outbound", after_sequence: -1).Count);
 	}
 
-	// A reconnect must not become a way for work that lost its authority to reach the peer after all.
-	[Fact]
-	public void Replay_never_re_sends_work_whose_authority_was_withdrawn()
-	{
-		using var store = new Store(m_path);
-		var binding_id = Ids.New();
-		var source = Make.Session();
-		var target = Make.Session();
-
-		store.Enqueue(At(binding_id, source, target, 0), "outbound");
-		store.Enqueue(At(binding_id, source, target, 1), "outbound");
-		store.InvalidateGeneration(source, "sender reloaded");
-
-		Assert.Empty(store.Replay(binding_id, "outbound", after_sequence: -1));
-	}
-
 	public void Dispose()
 	{
 		foreach (var suffix in new[] { "", "-wal", "-shm" })

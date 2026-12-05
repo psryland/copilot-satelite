@@ -369,6 +369,11 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 					await RespondAsync(channel, frame, result, cancel).ConfigureAwait(false);
 					break;
 				}
+				case EControlKind.Resume:
+				{
+					await RespondAsync(channel, frame, Resume(channel.Session), cancel).ConfigureAwait(false);
+					break;
+				}
 				case EControlKind.Result:
 				{
 					if (channel.Complete(frame))
@@ -556,6 +561,29 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 			.ToArray();
 
 		return new StatusResult(m_peer.Machines, bindings);
+	}
+
+	// Reports the role a session holds in the durable grant book, so a session that connects again can pick up
+	// where it left off. An active binding decides the role; a share alone makes the session a worker with no proxy yet.
+	private ResumeResult Resume(SessionRef session)
+	{
+		// Look for the session's active binding, from either end.
+		var active = m_grants.Bindings.FirstOrDefault(x => x.State == EBindingState.Active && (x.Binding.Proxy == session || x.Binding.Worker == session));
+		if (active is not null)
+		{
+			var is_proxy = active.Binding.Proxy == session;
+			var role = is_proxy ? ESessionRole.Proxy : ESessionRole.Worker;
+			var counterpart = is_proxy ? active.Binding.Worker : active.Binding.Proxy;
+			var peer_name = m_peer.Machines.FirstOrDefault(x => x.DeviceId == active.PeerDeviceId)?.Name;
+			return new ResumeResult(role, active.Binding.BindingId, counterpart, active.PeerDeviceId, peer_name, active.WorkerLabel);
+		}
+
+		// Without a binding, a session that still offers itself is a worker waiting for a proxy.
+		var share = m_grants.Shares.FirstOrDefault(x => x.Worker == session);
+		if (share is not null)
+			return new ResumeResult(ESessionRole.Worker, null, null, null, null, share.Label);
+
+		return new ResumeResult(ESessionRole.None, null, null, null, null, null);
 	}
 
 	private static async Task RespondAsync<T>(SessionChannel channel, ControlFrame request, T payload, CancellationToken cancel)

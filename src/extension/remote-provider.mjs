@@ -1,5 +1,7 @@
 import { createServer } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 export const RemoteProviderName = "satelite";
 export const RemoteModelId = "remote";
@@ -168,13 +170,15 @@ export class RemoteModelProvider
 }
 
 // Puts a session into, and back out of, controlling a session on another machine. The forwarding agent, model and session name
-// always change together, so a session never routes prompts to another machine without saying so.
+// always change together, so a session never routes prompts to another machine without saying so. The selections that preceded
+// control are also kept in the file at state_path, when one is given, so they can still be restored after Copilot restarts.
 export class ControlMode
 {
-	constructor(session)
+	constructor(session, state_path = null)
 	{
 		// Selection changes belong only to this session and last only as long as its binding.
 		this.m_session = session;
+		this.m_state_path = state_path;
 		this.m_previous = null;
 		this.m_active = false;
 	}
@@ -201,10 +205,9 @@ export class ControlMode
 		this.m_active = true;
 		try
 		{
-			// Agent-scoped tools and instructions leave the user's ordinary session configuration untouched.
-			await this.m_session.rpc.agent.select({ name: RemoteProxyAgent.name });
-			await this.SelectModel(RemoteModelSelection);
-			await this.m_session.rpc.name.set({ name: ControllingName(peer_name, label) });
+			// Save the selections first, so a restart part-way through still knows what to return to.
+			this.Save();
+			await this.Apply(peer_name, label);
 		}
 		catch (error)
 		{
@@ -212,6 +215,44 @@ export class ControlMode
 			await this.Restore();
 			throw error;
 		}
+	}
+
+	// Returns to control mode in a session that controlled another one before Copilot restarted. The selections saved by the
+	// earlier run are kept as the ones to restore later. Without saved selections this is the same as Activate.
+	async Resume(peer_name, label)
+	{
+		// A session already in control mode in this run has nothing to resume.
+		if (this.m_active)
+			return;
+
+		// Without saved selections the current ones are the best known, which is what Activate records.
+		const saved = this.Load();
+		if (saved === null)
+		{
+			await this.Activate(peer_name, label);
+			return;
+		}
+
+		// Copilot keeps the session name, but not always the agent or model, across a restart.
+		this.m_previous = saved;
+		this.m_active = true;
+		await this.Apply(peer_name, label);
+	}
+
+	// Returns a session to its own selections when it was left in control mode by an earlier run, but no longer controls anything.
+	async Release()
+	{
+		// Only selections saved by an earlier run need releasing; this run's are restored by Restore.
+		if (this.m_active)
+			return;
+
+		const saved = this.Load();
+		if (saved === null)
+			return;
+
+		this.m_previous = saved;
+		this.m_active = true;
+		await this.Restore();
 	}
 
 	// Restores the exact agent, model settings and session name that preceded control.
@@ -240,6 +281,16 @@ export class ControlMode
 		});
 		this.m_previous = null;
 		this.m_active = false;
+		this.Forget();
+	}
+
+	// Selects the forwarding agent and the remote model, and names the session after what it controls.
+	async Apply(peer_name, label)
+	{
+		// Agent-scoped tools and instructions leave the user's ordinary session configuration untouched.
+		await this.m_session.rpc.agent.select({ name: RemoteProxyAgent.name });
+		await this.SelectModel(RemoteModelSelection);
+		await this.m_session.rpc.name.set({ name: ControllingName(peer_name, label) });
 	}
 
 	// Applies a model selection without mistaking a compaction confirmation or refusal for success.
@@ -252,6 +303,47 @@ export class ControlMode
 
 		// The native picker owns any required human confirmation; the extension must not approve it.
 		throw new Error(result.message ?? result.warning ?? `The session could not select model "${model_id}" (${result.status ?? "selection unchanged"}).`);
+	}
+
+	// Records the selections that preceded control, so a later run of this session can restore them.
+	Save()
+	{
+		// Without a state path the selections last only as long as this process.
+		if (this.m_state_path === null)
+			return;
+
+		mkdirSync(dirname(this.m_state_path), { recursive: true });
+		writeFileSync(this.m_state_path, JSON.stringify(this.m_previous));
+	}
+
+	// Reads the selections saved by an earlier run, or null when there are none.
+	Load()
+	{
+		// A missing file means no earlier run left this session in control mode.
+		if (this.m_state_path === null)
+			return null;
+
+		try
+		{
+			return JSON.parse(readFileSync(this.m_state_path, "utf8"));
+		}
+		catch (error)
+		{
+			if (error?.code === "ENOENT")
+				return null;
+
+			throw error;
+		}
+	}
+
+	// Deletes the saved selections once they have been restored.
+	Forget()
+	{
+		// Nothing is saved without a state path.
+		if (this.m_state_path === null)
+			return;
+
+		rmSync(this.m_state_path, { force: true });
 	}
 }
 

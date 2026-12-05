@@ -42,12 +42,13 @@ Either side may withdraw its own participation.
 
 ## Generations
 
-A session that reloads keeps its identity but gets a new instance. That pair is a *generation*.
-
-When a generation is replaced the old one loses authority immediately: its binding is fenced and
-its queued messages are invalidated. It is never carried over to the new instance, because the
-new instance did not see whatever the old one was part-way through. A fenced binding reports that
-it was fenced, rather than surfacing as a transport error that a caller might reasonably retry.
+A session's identity and instance together are a *generation*. The extension derives both from the
+Copilot session, so a session restarted by Copilot or reloaded is the same generation. It reconnects
+to the bridge, keeps its shares and bindings, and receives work the bridge held while it was away.
+It then asks the bridge (`resume`) which role it holds. A proxy returns to control mode with the
+selections it saved before control, and a worker takes its role and binding back. A session left in
+control mode whose binding has since ended returns to its own selections. Work held only in the old
+process's memory, such as a reply for a turn in progress, is lost.
 
 ## Delivery and restart
 
@@ -145,8 +146,8 @@ have added anything against a process already running as this user, because such
 equally read whatever file the token was written into.
 
 Enrolling makes the named generation the current one, which retires any token still held by the
-generation it replaces. A session that reloads is therefore not reachable through the extension it
-reloaded away from.
+generation it replaces. Because the extension derives the instance from the session, a reloaded or
+restarted session enrols as the same generation and takes over its earlier connection.
 
 The identifier a session enrols with is not the one Copilot gave it. Protocol identifiers are
 opaque 32-character hex, and a host session identifier is a dashed UUID that is nothing of the

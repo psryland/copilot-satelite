@@ -15,6 +15,7 @@ public enum EControlKind
 	Status,
 	Abandon,
 	Resubmit,
+	Resume,
 
 	// Bridge to session.
 	Welcome,
@@ -105,6 +106,19 @@ public sealed record StatusResult(IReadOnlyList<MachineStatus> Machines, IReadOn
 public sealed record AbandonRequest(string MessageId, string Reason);
 public sealed record ResubmitRequest(string MessageId, JsonElement Payload, string Reason);
 
+// The part a session plays in Satelite on this machine.
+public enum ESessionRole
+{
+	None,
+	Proxy,
+	Worker,
+}
+
+// What the bridge remembers about a session that has connected again, such as after Copilot restarts. BindingId,
+// Counterpart and PeerDeviceId describe its active binding, when it has one. A worker with a share but no binding has
+// only its role. PeerName is the paired name of the binding's machine while that machine is connected, else null.
+public sealed record ResumeResult(ESessionRole Role, string? BindingId, SessionRef? Counterpart, string? PeerDeviceId, string? PeerName, string? Label);
+
 // Confirms an operation whose only result is naming what it acted on.
 public sealed record AcknowledgedResult(string Id);
 
@@ -128,7 +142,7 @@ public static class Control
 	// The version of the local pipe between a session and its bridge. It is separate from Protocol.Version because the
 	// two sides ship separately: a change to the machine-to-machine protocol must not break sessions whose control
 	// frames have not changed. Bumped only for a control-frame change, together with Version in extension/bridge-client.mjs.
-	public const int Version = 6;
+	public const int Version = 7;
 
 	// A submit request can carry the same image payload as its resulting envelope, so the local and peer
 	// boundaries share one explicit maximum.

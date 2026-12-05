@@ -177,7 +177,9 @@ The proxy agent does not expose local coding tools or use the local coding agent
 context cost cannot prevent a prompt from reaching the remote session. The session's normal tool
 configuration is unchanged. The agent, exact model settings and session name that were in use
 before taking control are restored when it fails or ends. A local tray restart preserves control
-and proxy mode while the extension keeps attempting to reconnect in the background.
+and proxy mode while the extension keeps attempting to reconnect in the background. Restarting
+Copilot also preserves it: the session reconnects as itself, returns to control mode, and still
+restores the selections from before control when it ends.
 
 This provider mode is experimental. Ordinary prompts may include image blobs totalling at most
 10 MiB of decoded image data; the MIME type and display name are preserved when the worker

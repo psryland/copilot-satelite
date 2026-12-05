@@ -73,28 +73,6 @@ public class GrantTests
 	}
 
 	[Fact]
-	public void A_replaced_session_generation_loses_its_execution_authority()
-	{
-		var binding = Bind();
-		m_grants.FenceGeneration(m_proxy);
-
-		var message = Make.Envelope(EEnvelopeKind.Task, m_proxy, m_worker, binding.BindingId);
-		var error = Assert.Throws<ProtocolException>(() => m_grants.Authorize(message));
-		Assert.Contains("fenced", error.Message, StringComparison.OrdinalIgnoreCase);
-	}
-
-	[Fact]
-	public void A_fenced_binding_is_not_reported_as_a_transport_problem_that_might_clear_on_its_own()
-	{
-		var binding = Bind();
-		m_grants.FenceGeneration(m_worker);
-
-		var record = m_grants.Find(binding.BindingId);
-		Assert.Equal(EBindingState.Fenced, record!.State);
-		Assert.Equal("generation_replaced", record.Reason);
-	}
-
-	[Fact]
 	public void An_envelope_whose_endpoints_do_not_match_its_binding_is_refused()
 	{
 		var binding = Bind();

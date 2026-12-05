@@ -1,6 +1,6 @@
 import { joinSession } from "@github/copilot-sdk/extension";
-import { randomUUID } from "node:crypto";
 import { userInfo } from "node:os";
+import { join } from "node:path";
 import { Identify } from "./identity.mjs";
 import { ArchiveSession, ListModels, ListRepositories, SpawnSession } from "./launch.mjs";
 import { BridgeLink } from "./link.mjs";
@@ -10,11 +10,11 @@ import { ControllingName, ControlMode, RemoteModel, RemoteModelProvider, RemoteP
 import { Tools } from "./tools.mjs";
 
 // The bridge cannot know a session before it exists, so the session names itself on connect instead of being
-// handed an identity in advance. The instance identifier is fresh each run, which is what lets the bridge
-// retire anything held by an earlier run of the same session.
+// handed an identity in advance. Both identifiers derive from the Copilot session, so a run after a restart is the
+// same session to the bridge and keeps its shares and bindings.
 const identity = {
 	pipe_name: `CopilotSatelite.${userInfo().username}`,
-	session: { session_id: null, instance_id: randomUUID().replaceAll("-", "") },
+	session: { session_id: null, instance_id: null },
 	host_session_id: null,
 };
 
@@ -42,7 +42,7 @@ const remote_provider = new RemoteModelProvider(async remote_request =>
 	{
 		// A temporary peer outage keeps its binding and proxy selections for reconnection.
 		if (!runtime.Bound)
-			await remote_session_mode.Restore();
+			await control_mode.Restore();
 	}
 });
 await remote_provider.Start();
@@ -242,11 +242,52 @@ session = await joinSession({
 // Extension connections may not supply models as session options, so the remote model is added to the joined session's registry instead.
 await RegisterRemoteModel();
 host_session_id = session.sessionId;
-control_mode = new ControlMode(session);
 identity.session.session_id = Identify(host_session_id);
+identity.session.instance_id = identity.session.session_id;
 identity.host_session_id = host_session_id;
+control_mode = new ControlMode(session, join(process.env.LOCALAPPDATA ?? ".", "CopilotSatelite", "sessions", `${identity.session.session_id}.json`));
 
 const link = new BridgeLink(identity);
+
+// Picks up the role this session held before Copilot restarted, as remembered by the bridge. A session that is already
+// attached in this run has nothing to resume, and one that no longer controls anything returns to its own selections.
+async function Resume(client)
+{
+	// Only a session with no role yet in this run can be an earlier run's continuation.
+	if (runtime.Role !== null)
+		return;
+
+	const resumed = await client.Request("resume", {});
+	switch (resumed.role)
+	{
+		case "proxy":
+		{
+			await control_mode.Resume(resumed.peer_name, resumed.label);
+			runtime.Attach(resumed.binding_id, resumed.counterpart, "proxy");
+			await session.log(`Satelite: this session still controls "${resumed.label}" on ${resumed.peer_name ?? "another machine"}.`);
+			break;
+		}
+		case "worker":
+		{
+			// A worker that was only offered has no proxy to attach to yet.
+			await control_mode.Release();
+			runtime.AdoptRole("worker");
+			if (resumed.binding_id)
+				runtime.Attach(resumed.binding_id, resumed.counterpart, "worker");
+
+			break;
+		}
+		case "none":
+		{
+			await control_mode.Release();
+			break;
+		}
+		default:
+		{
+			throw new Error(`Unsupported session role: ${resumed.role}`);
+		}
+	}
+}
 
 // Every connection, including one that replaces a dropped pipe, is wired the same way. The runtime outlives
 // the connection so that work produced during an outage is still waiting to be sent when it returns.
@@ -272,10 +313,12 @@ link.OnAttach(async client =>
 		runtime = new SessionRuntime(session, client);
 		session.on(event => void runtime.Schedule(() => runtime.OnEvent(event)).catch(() => {}));
 		await session.log("Satelite is connected. No other machine can control this session until you allow it.");
+		void runtime.Schedule(() => Resume(client)).catch(() => {});
 		return;
 	}
 
 	await runtime.Rebind(client);
+	void runtime.Schedule(() => Resume(client)).catch(() => {});
 	await session.log("Satelite reconnected to the bridge. Anything produced while it was away has been sent.");
 });
 

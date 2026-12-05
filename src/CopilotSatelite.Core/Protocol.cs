@@ -24,7 +24,6 @@ public enum EDeliveryState
 	Completed,
 	Failed,
 	AdmissionUnknown,
-	Invalidated,
 }
 
 // The durable transport fact, kept separate from whether the target session admitted or completed the work.
@@ -34,11 +33,11 @@ public enum ETransportState
 	InFlight,
 	Accepted,
 	TransportFailed,
-	GenerationInvalidated,
 	Revoked,
 }
 
-// A session generation. A reload mints a new instance, which fences work authorized for the previous one.
+// A session generation. The extension derives the instance from the session, so a restarted Copilot session keeps
+// its shares and bindings. A different instance for the same session is a different generation to the bridge.
 public sealed record SessionRef(string SessionId, string InstanceId)
 {
 	public bool IsValid => Ids.IsId(SessionId) && Ids.IsId(InstanceId);
