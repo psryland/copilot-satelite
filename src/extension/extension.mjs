@@ -97,6 +97,33 @@ function Refuse(reason)
 	return { resultType: "failure", textResultForLlm: reason };
 }
 
+// Makes the remote model selectable in this session, served by this process's loopback provider.
+async function RegisterRemoteModel()
+{
+	// Provider settings this process serves. The port changes each time the extension starts.
+	const provider = {
+		name: RemoteProviderName,
+		type: "openai",
+		wireApi: "completions",
+		baseUrl: remote_provider.BaseUrl,
+	};
+
+	// The session keeps its registry when the extension restarts (a reload or crash), so the provider from a previous run may still be
+	// registered with that run's port. It is updated in place rather than withdrawn, so a session that has the remote model selected keeps it.
+	try
+	{
+		await session.rpc.provider.add({ providers: [provider], models: [RemoteModel] });
+	}
+	catch (error)
+	{
+		if (error?.data?.code !== "duplicate_provider")
+			throw error;
+
+		await session.rpc.provider.updateProvider({ provider });
+		await session.rpc.provider.updateModel({ model: RemoteModel });
+	}
+}
+
 const tools = Tools.map(tool => ({
 	...tool,
 	handler: async (args, invocation) =>
@@ -206,14 +233,10 @@ const tools = Tools.map(tool => ({
 session = await joinSession({
 	tools,
 	agents: { definitions: [RemoteProxyAgent] },
-	providers: [{
-		name: RemoteProviderName,
-		type: "openai",
-		wireApi: "completions",
-		baseUrl: remote_provider.BaseUrl,
-	}],
-	models: [RemoteModel],
 });
+
+// Extension connections may not supply models as session options, so the remote model is added to the joined session's registry instead.
+await RegisterRemoteModel();
 host_session_id = session.sessionId;
 control_mode = new ControlMode(session);
 identity.session.session_id = Identify(host_session_id);

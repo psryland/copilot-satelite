@@ -217,6 +217,7 @@ public class TrayMenuTests
 
 		Assert.False(row.Enabled);
 		Assert.Equal(TrayMenu.NoMachineToShareWithText, row.Text);
+		Assert.Null(row.Help);
 	}
 
 	[Fact]
@@ -224,8 +225,10 @@ public class TrayMenuTests
 	{
 		var row = ShareRow(State("desktop", Peer("laptop", "Laptop")));
 
-		Assert.False(row.Enabled);
+		// The row stays clickable so it can explain how to connect a session.
+		Assert.True(row.Enabled);
 		Assert.Equal(TrayMenu.NoSessionsText, row.Text);
+		Assert.Equal(TrayMenu.NoSessionsHelp(), row.Help);
 	}
 
 	// A missing machine is reported ahead of a missing session, because adding one is what a user does first.
@@ -393,8 +396,11 @@ public class TrayMenuTests
 	{
 		var row = ConnectRow(State("desktop", Peer("laptop", "Laptop")));
 
-		Assert.False(row.Enabled);
+		// The row stays clickable and explains, naming this machine as the other PC shows it.
+		Assert.True(row.Enabled);
 		Assert.Equal(TrayMenu.NoOffersText, row.Text);
+		Assert.NotNull(row.Help);
+		Assert.Contains("Let desktop control a session", row.Help.Text);
 	}
 
 	[Fact]
@@ -409,6 +415,7 @@ public class TrayMenuTests
 		var row = ConnectRow(state);
 
 		Assert.True(row.Enabled);
+		Assert.Null(row.Help);
 		Assert.Equal("Control a session on Laptop…", row.Text);
 	}
 

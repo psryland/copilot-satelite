@@ -42,9 +42,13 @@ public enum ETrayRowIcon
 	ControllingPeer,
 }
 
+// An explanation shown in place of a row's action, for a row that cannot act yet but whose missing step the user can take.
+public sealed record TrayHelp(string Title, string Text);
+
 // One row of the tray menu. DeviceId is set only on rows that stand for a machine, ShareId only on rows
 // that stand for a session offered to one, and BindingId only on rows for a session this machine controls.
-public sealed record TrayItem(ETrayItemKind Kind, string Text, bool Enabled = true, string? DeviceId = null, string? ShareId = null, string? BindingId = null, ETrayRowIcon Icon = ETrayRowIcon.None);
+// A row with Help shows that explanation when clicked instead of doing its action.
+public sealed record TrayItem(ETrayItemKind Kind, string Text, bool Enabled = true, string? DeviceId = null, string? ShareId = null, string? BindingId = null, ETrayRowIcon Icon = ETrayRowIcon.None, TrayHelp? Help = null);
 
 // Everything the menu is allowed to show. Presence is separate from the paired list because trust is
 // remembered on disk while presence is only true for as long as this process has been running.
@@ -80,8 +84,8 @@ public static class TrayMenu
 	public const string AddText = "Add a machine…";
 	public const string AddingText = "Adding a machine…";
 	public const string NoneText = "No machines added yet";
-	public const string NoOffersText = "No sessions available to control";
-	public const string NoSessionsText = "No sessions connected";
+	public const string NoOffersText = "No sessions offered by another PC — how do I get one?";
+	public const string NoSessionsText = "No Copilot sessions connected — how do I connect one?";
 	public const string AllSessionsSharedText = "All connected sessions can already be controlled";
 	public const string NoMachineToShareWithText = "Add a machine before letting it control a session";
 
@@ -132,8 +136,9 @@ public static class TrayMenu
 
 		// Allowing control is disabled with the reason in the row rather than hidden, so a user looking for it finds
 		// out what is missing instead of concluding the feature is not there.
-		var (can_share, why_not) = CanShare(state);
-		items.Add(new TrayItem(ETrayItemKind.ShareSession, can_share ? AllowControlText(state) : why_not, can_share));
+		// A missing session is the one reason the user can fix from here, so that row stays clickable and explains how.
+		var (can_share, why_not, share_help) = CanShare(state);
+		items.Add(new TrayItem(ETrayItemKind.ShareSession, can_share ? AllowControlText(state) : why_not, can_share || share_help != null, Help: share_help));
 
 		items.Add(new TrayItem(ETrayItemKind.Separator, string.Empty, Enabled: false));
 
@@ -143,8 +148,9 @@ public static class TrayMenu
 			items.Add(new TrayItem(ETrayItemKind.ControllingSession, Describe(record.WorkerLabel, MachineName(state, record.PeerDeviceId)), Enabled: true, record.PeerDeviceId, BindingId: record.Binding.BindingId, Icon: ETrayRowIcon.ControllingPeer));
 
 		// Taking control is visible even when nothing is offered, so users looking for it learn where it will appear
-		// instead of needing to know about the extension's tools.
-		items.Add(new TrayItem(ETrayItemKind.ConnectSession, state.Offers.Count != 0 ? TakeControlText(state) : NoOffersText, state.Offers.Count != 0));
+		// instead of needing to know about the extension's tools. With no offer, clicking it explains how to get one.
+		var has_offers = state.Offers.Count != 0;
+		items.Add(new TrayItem(ETrayItemKind.ConnectSession, has_offers ? TakeControlText(state) : NoOffersText, Enabled: true, Help: has_offers ? null : NoOffersHelp(state)));
 		items.Add(new TrayItem(ETrayItemKind.Separator, string.Empty, Enabled: false));
 
 		// Offering to add a second machine while one is already being added would start a competing
@@ -157,20 +163,20 @@ public static class TrayMenu
 		return items;
 	}
 
-	// Whether a session can be offered at all, and if not, the reason to show in its place. A missing machine
-	// is reported ahead of a missing session because adding one is what a user does first.
-	private static (bool can_share, string why_not) CanShare(TrayState state)
+	// Whether a session can be offered at all, and if not, the reason to show in its place and any help for fixing it.
+	// A missing machine is reported ahead of a missing session because adding one is what a user does first.
+	private static (bool can_share, string why_not, TrayHelp? help) CanShare(TrayState state)
 	{
 		if (state.Peers.Count == 0)
-			return (false, NoMachineToShareWithText);
+			return (false, NoMachineToShareWithText, null);
 
 		if (state.Sessions.Count == 0)
-			return (false, NoSessionsText);
+			return (false, NoSessionsText, NoSessionsHelp());
 
 		if (state.Sessions.All(session => state.Shares.Any(share => share.Worker == session.Session)))
-			return (false, AllSessionsSharedText);
+			return (false, AllSessionsSharedText, null);
 
-		return (true, string.Empty);
+		return (true, string.Empty, null);
 	}
 
 	// The row that lets a paired machine control one of this machine's sessions. It names the machine whenever only one could be meant.
@@ -190,6 +196,30 @@ public static class TrayMenu
 		var connected = state.Peers.Where(p => PresenceOf(state, p.DeviceId) == EPeerPresence.Connected).ToArray();
 		var machine = connected.Length == 1 ? connected[0].DisplayName : AnotherMachineText;
 		return $"Control a session on {machine}…";
+	}
+
+	// Explains how a Copilot session connects to this machine's Satelite.
+	public static TrayHelp NoSessionsHelp()
+	{
+		// A session connects only when it starts while the tray is running, which is the step users miss.
+		return new TrayHelp(
+			"Connect a Copilot session",
+			"A Copilot session connects to Copilot Satelite when the session starts, and only if Satelite is already running.\n\n" +
+			"To connect one, start a new Copilot session, or close and reopen an existing one. It appears here within a few seconds.\n\n" +
+			"Sessions that started before Satelite was running, installed or updated are not connected.");
+	}
+
+	// Explains how another machine offers one of its sessions to this machine.
+	public static TrayHelp NoOffersHelp(TrayState state)
+	{
+		// The offer is made on the other machine, so the steps name this machine as it appears there.
+		ArgumentNullException.ThrowIfNull(state);
+		return new TrayHelp(
+			"Control a session on another PC",
+			"The other PC must first allow one of its sessions to be controlled from here.\n\n" +
+			$"On the other PC, right-click the Copilot Satelite tray icon, choose \u201cLet {state.MachineName} control a session\u2026\u201d, and pick a session. " +
+			"It then appears here within a few seconds.\n\n" +
+			"If that row is not available on the other PC, it has no connected Copilot session yet. Start or restart one there first.");
 	}
 
 	// A session row's text: the session's name, then the other machine involved in its control.

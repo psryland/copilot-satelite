@@ -164,6 +164,13 @@ internal sealed class TrayShell : IDisposable
 		];
 	}
 
+	// Shows the explanation for a step the user must take before a row can act.
+	private static void ShowHelp(TrayHelp help)
+	{
+		// Information, not a warning: nothing has gone wrong.
+		MessageBox.Show(help.Text, help.Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+	}
+
 	// Lets a machine control a session. The bridge decides whether the permission is allowed, so a session that
 	// disconnects between the menu opening and the window closing is refused rather than half granted.
 	private void ShareSession()
@@ -277,22 +284,15 @@ internal sealed class TrayShell : IDisposable
 		var offers = m_offers.ToArray();
 		if (offers.Length == 0)
 		{
-			MessageBox.Show(
-				$"No sessions are currently available to control. On the other PC, choose \u201cLet {m_identity.DisplayName} control a session\u201d, then try again.",
-				"Control a session on another machine",
-				MessageBoxButtons.OK,
-				MessageBoxIcon.Information);
+			// The offer can be withdrawn between the menu opening and the click.
+			ShowHelp(TrayMenu.NoOffersHelp(State()));
 			return;
 		}
 
 		var sessions = ConnectedSessions();
 		if (sessions.Length == 0)
 		{
-			MessageBox.Show(
-				"Open a Copilot session on this PC first. That session will control the other machine's session.",
-				"Open a Copilot session",
-				MessageBoxButtons.OK,
-				MessageBoxIcon.Information);
+			ShowHelp(TrayMenu.NoSessionsHelp());
 			return;
 		}
 
@@ -463,14 +463,30 @@ internal sealed class TrayShell : IDisposable
 				case ETrayItemKind.ShareSession:
 				{
 					var entry = new ToolStripMenuItem(item.Text) { Enabled = item.Enabled };
-					entry.Click += (_, _) => ShareSession();
+					var help = item.Help;
+					entry.Click += (_, _) =>
+					{
+						// A row that cannot act yet explains the missing step instead.
+						if (help != null)
+							ShowHelp(help);
+						else
+							ShareSession();
+					};
 					menu.Items.Add(entry);
 					break;
 				}
 				case ETrayItemKind.ConnectSession:
 				{
 					var entry = new ToolStripMenuItem(item.Text) { Enabled = item.Enabled };
-					entry.Click += (_, _) => ConnectSession();
+					var help = item.Help;
+					entry.Click += (_, _) =>
+					{
+						// A row that cannot act yet explains the missing step instead.
+						if (help != null)
+							ShowHelp(help);
+						else
+							ConnectSession();
+					};
 					menu.Items.Add(entry);
 					break;
 				}

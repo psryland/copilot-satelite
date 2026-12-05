@@ -138,7 +138,9 @@ Pairing again with a machine that was paired by an earlier version is required a
 
 A Copilot session connects to the application by itself, as soon as it starts, provided the
 application was already running. There is nothing to register: any session started since the
-application did can be controlled once you allow it.
+application did can be controlled once you allow it. If the tray shows **No Copilot sessions
+connected**, click it for help: start a new Copilot session, or reopen an existing one, while the
+application is running.
 
 Once both machines are paired, right-click the tray icon and choose **Let {machine} control a
 session…**. Pick a connected session and the machine. The other machine sees the current Copilot
@@ -155,7 +157,8 @@ one session connected there is nothing to choose between; with several, the iden
 only thing that tells them apart.
 
 In the existing Copilot session on the other machine, either use the tray's **Control a session on
-{machine}…**, or:
+{machine}…**, or the steps below. Until a session has been offered, that row reads **No sessions
+offered by another PC**; click it to see what to do on the other PC.
 
 1. Use `satelite_controllable` to list the sessions this machine may control.
 2. Use `satelite_take_control` with the displayed `share_id`. Confirm the session label when
