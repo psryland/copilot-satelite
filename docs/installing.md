@@ -142,9 +142,10 @@ application did can be controlled once you allow it.
 
 Once both machines are paired, right-click the tray icon and choose **Let {machine} control a
 session…**. Pick a connected session and the machine. The other machine sees the current Copilot
-session title; later title changes are reflected automatically. The tray row then reads
-`{title} — controllable from {machine}`, and `— controlled from {machine}` while a session there is
-in control.
+session title; later title changes are reflected automatically. The tray then lists it as
+`{title} ({machine})` with a grey arrow while it is only allowed, and a green arrow while a session
+there is in control. A session on this machine that controls a session elsewhere is listed as
+`{remote title} ({machine})` with an orange arrow; clicking it stops that control.
 
 The session itself can do the same thing with `satelite_allow_control`. It asks you to confirm
 before allowing control; the tray then keeps the label aligned with the current session title.

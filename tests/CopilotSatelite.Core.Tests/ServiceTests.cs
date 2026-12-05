@@ -169,7 +169,7 @@ public sealed class ServiceTests : IDisposable
 		var proxy = Make.Session();
 		var share = desktop.Grants.CreateShare(worker, "laptop", "Laptop session");
 		var binding = desktop.Grants.Bind(share.ShareId, proxy);
-		laptop.Grants.Adopt(binding, "peer-device");
+		laptop.Grants.Adopt(binding, "peer-device", "Session");
 
 		var sent = Make.Envelope(source: proxy, target: worker, binding_id: binding.BindingId, sequence: 0);
 		desktop.Store.Enqueue(sent, "outbound");

@@ -75,7 +75,7 @@ public class PeerRevocationTests
 	public void forgetting_a_machine_revokes_a_binding_adopted_from_it()
 	{
 		var binding = new Binding(Ids.New(), Ids.New(), Make.Session(), Make.Session());
-		m_grants.Adopt(binding, "laptop");
+		m_grants.Adopt(binding, "laptop", "Session");
 
 		m_grants.RevokePeer("laptop", "machine_forgotten");
 
@@ -88,7 +88,7 @@ public class PeerRevocationTests
 	public void one_peer_cannot_revoke_a_binding_introduced_by_another()
 	{
 		var binding = new Binding(Ids.New(), Ids.New(), Make.Session(), Make.Session());
-		m_grants.Adopt(binding, "laptop");
+		m_grants.Adopt(binding, "laptop", "Session");
 
 		Assert.Throws<ProtocolException>(() => m_grants.RevokeFromPeer(binding.BindingId, "shed", "revoked"));
 		Assert.Equal(EBindingState.Active, m_grants.Find(binding.BindingId)!.State);

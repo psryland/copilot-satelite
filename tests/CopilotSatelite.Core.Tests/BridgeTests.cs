@@ -35,7 +35,7 @@ public sealed class BridgeTests : IDisposable
 
 		// The laptop does not own the share, so it records the binding the desktop created.
 		var laptop = new GrantBook();
-		laptop.Adopt(binding, "peer-device");
+		laptop.Adopt(binding, "peer-device", "Session");
 
 		return (desktop, laptop, binding.BindingId);
 	}

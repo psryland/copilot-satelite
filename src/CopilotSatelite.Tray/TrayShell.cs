@@ -130,17 +130,23 @@ internal sealed class TrayShell : IDisposable
 
 	private TrayState State()
 	{
+		// A binding for a share this machine owns means another machine controls one of its sessions. Any other
+		// active binding was adopted from a peer, so a session here controls one there.
+		var shares = m_bridge.Shares.ToArray();
+		var active = m_bridge.Grants.Bindings.Where(binding => binding.State == EBindingState.Active).ToArray();
+		var own_share_ids = shares.Select(share => share.ShareId).ToHashSet();
 		return new TrayState
 		{
 			MachineName = m_identity.DisplayName,
 			Peers = m_peers,
 			Presence = m_bridge.Presence(),
 			Sessions = ConnectedSessions(),
-			Shares = [.. m_bridge.Shares],
-			ControlledShareIds = m_bridge.Grants.Bindings
-				.Where(binding => binding.State == EBindingState.Active)
+			Shares = shares,
+			ControlledShareIds = active
 				.Select(binding => binding.Binding.ShareId)
+				.Where(own_share_ids.Contains)
 				.ToHashSet(),
+			Controlling = [.. active.Where(binding => !own_share_ids.Contains(binding.Binding.ShareId))],
 			Offers = [.. m_offers.Select(offer => offer.Offer)],
 			Adding = m_adding,
 		};
@@ -363,6 +369,36 @@ internal sealed class TrayShell : IDisposable
 		Rebuild();
 	}
 
+	// Ends a local session's control of a session on another machine. It is confirmed because the other session may be
+	// part way through work for this one, and the row it is reached from is a single click away.
+	private async void StopControlling(string binding_id, string description)
+	{
+		var answer = MessageBox.Show(
+			$"Stop controlling \u201c{description}\u201d?\n\nThe session on this PC stops sending it work. It can be controlled again later if the other PC still allows it.",
+			"Stop controlling",
+			MessageBoxButtons.YesNo,
+			MessageBoxIcon.Warning,
+			MessageBoxDefaultButton.Button2);
+
+		if (answer == DialogResult.Yes)
+		{
+			try
+			{
+				await m_bridge.StopControllingAsync(binding_id);
+			}
+			catch (Exception error)
+			{
+				MessageBox.Show(
+					$"Control was stopped on this PC, but the other machine could not be notified immediately.\n\n{error.Message}",
+					"Copilot Satelite",
+					MessageBoxButtons.OK,
+					MessageBoxIcon.Warning);
+			}
+		}
+
+		Rebuild();
+	}
+
 	// Applies a background state change to the menu only while it is closed. Replacing the items of an open menu
 	// closes it under the user's pointer, and the Opening handler rebuilds from fresh state anyway.
 	private void RebuildIfClosed()
@@ -440,12 +476,25 @@ internal sealed class TrayShell : IDisposable
 				}
 				case ETrayItemKind.SharedSession:
 				{
-					var entry = new ToolStripMenuItem(item.Text) { Enabled = item.Enabled };
+					var entry = new ToolStripMenuItem(item.Text) { Enabled = item.Enabled, Image = TrayArtwork.RowIcon(item.Icon) };
 					if (item.ShareId != null)
 					{
 						var share_id = item.ShareId;
 						var text = item.Text;
 						entry.Click += (_, _) => StopSharing(share_id, text);
+					}
+
+					menu.Items.Add(entry);
+					break;
+				}
+				case ETrayItemKind.ControllingSession:
+				{
+					var entry = new ToolStripMenuItem(item.Text) { Enabled = item.Enabled, Image = TrayArtwork.RowIcon(item.Icon) };
+					if (item.BindingId != null)
+					{
+						var binding_id = item.BindingId;
+						var text = item.Text;
+						entry.Click += (_, _) => StopControlling(binding_id, text);
 					}
 
 					menu.Items.Add(entry);

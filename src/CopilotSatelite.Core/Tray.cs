@@ -21,14 +21,30 @@ public enum ETrayItemKind
 	RelaySettings,
 	SharedSession,
 	ShareSession,
+	ControllingSession,
 	ConnectSession,
 	Quit,
 	Separator,
 }
 
-// One row of the tray menu. DeviceId is set only on rows that stand for a machine, and ShareId only on rows
-// that stand for a session offered to one.
-public sealed record TrayItem(ETrayItemKind Kind, string Text, bool Enabled = true, string? DeviceId = null, string? ShareId = null);
+// The direction marker shown beside a session row, so who controls whom can be read at a glance.
+public enum ETrayRowIcon
+{
+	None,
+
+	// A session on this machine that another machine is controlling now.
+	ControlledFromPeer,
+
+	// A session on this machine that another machine may control but is not controlling now.
+	ControllableFromPeer,
+
+	// A session on another machine that a session on this machine is controlling.
+	ControllingPeer,
+}
+
+// One row of the tray menu. DeviceId is set only on rows that stand for a machine, ShareId only on rows
+// that stand for a session offered to one, and BindingId only on rows for a session this machine controls.
+public sealed record TrayItem(ETrayItemKind Kind, string Text, bool Enabled = true, string? DeviceId = null, string? ShareId = null, string? BindingId = null, ETrayRowIcon Icon = ETrayRowIcon.None);
 
 // Everything the menu is allowed to show. Presence is separate from the paired list because trust is
 // remembered on disk while presence is only true for as long as this process has been running.
@@ -46,6 +62,9 @@ public sealed record TrayState
 
 	// The shares that another machine's session is actively controlling now, as opposed to merely being allowed to.
 	public IReadOnlySet<string> ControlledShareIds { get; init; } = new HashSet<string>();
+
+	// The active bindings through which a session on this machine controls a session on another machine.
+	public IReadOnlyList<BindingRecord> Controlling { get; init; } = [];
 
 	// Offers currently available from the connected paired machine.
 	public IReadOnlyList<PeerOffer> Offers { get; init; } = [];
@@ -105,7 +124,11 @@ public static class TrayMenu
 		// What other machines may control comes before the row that allows more, so the standing state is read first
 		// and the action last. Each row opens what the permission is, which is also where it can be withdrawn.
 		foreach (var share in state.Shares.OrderBy(s => s.Label, StringComparer.OrdinalIgnoreCase).ThenBy(s => s.ShareId, StringComparer.Ordinal))
-			items.Add(new TrayItem(ETrayItemKind.SharedSession, Describe(share, state), Enabled: true, share.PeerDeviceId, share.ShareId));
+		{
+			// The icon says whether control is in use now, so the text only names the session and the machine.
+			var icon = state.ControlledShareIds.Contains(share.ShareId) ? ETrayRowIcon.ControlledFromPeer : ETrayRowIcon.ControllableFromPeer;
+			items.Add(new TrayItem(ETrayItemKind.SharedSession, Describe(share.Label, MachineName(state, share.PeerDeviceId)), Enabled: true, share.PeerDeviceId, share.ShareId, Icon: icon));
+		}
 
 		// Allowing control is disabled with the reason in the row rather than hidden, so a user looking for it finds
 		// out what is missing instead of concluding the feature is not there.
@@ -113,6 +136,11 @@ public static class TrayMenu
 		items.Add(new TrayItem(ETrayItemKind.ShareSession, can_share ? AllowControlText(state) : why_not, can_share));
 
 		items.Add(new TrayItem(ETrayItemKind.Separator, string.Empty, Enabled: false));
+
+		// Sessions this machine controls come before the row that takes control of more, matching the section above.
+		// Each row stops that control when clicked.
+		foreach (var record in state.Controlling.OrderBy(r => r.WorkerLabel, StringComparer.OrdinalIgnoreCase).ThenBy(r => r.Binding.BindingId, StringComparer.Ordinal))
+			items.Add(new TrayItem(ETrayItemKind.ControllingSession, Describe(record.WorkerLabel, MachineName(state, record.PeerDeviceId)), Enabled: true, record.PeerDeviceId, BindingId: record.Binding.BindingId, Icon: ETrayRowIcon.ControllingPeer));
 
 		// Taking control is visible even when nothing is offered, so users looking for it learn where it will appear
 		// instead of needing to know about the extension's tools.
@@ -164,17 +192,17 @@ public static class TrayMenu
 		return $"Control a session on {machine}…";
 	}
 
-	private static string Describe(Share share, TrayState state)
+	// A session row's text: the session's name, then the other machine involved in its control.
+	private static string Describe(string session_name, string machine_name)
 	{
-		// A machine that has been forgotten should have taken its permissions with it. Naming the identifier rather
-		// than inventing a name means a row that should not exist is recognisable instead of plausible.
-		var peer = state.Peers.FirstOrDefault(p => p.DeviceId == share.PeerDeviceId);
-		var machine = peer?.DisplayName ?? share.PeerDeviceId;
+		return $"{session_name} ({machine_name})";
+	}
 
-		// Being allowed to control a session is not the same as controlling it, so the row says which is true now.
-		return state.ControlledShareIds.Contains(share.ShareId)
-			? $"{share.Label} — controlled from {machine}"
-			: $"{share.Label} — controllable from {machine}";
+	// A paired machine's display name. A machine that has been forgotten should have taken its permissions with it,
+	// so naming the identifier rather than inventing a name makes a row that should not exist recognisable instead of plausible.
+	private static string MachineName(TrayState state, string device_id)
+	{
+		return state.Peers.FirstOrDefault(p => p.DeviceId == device_id)?.DisplayName ?? device_id;
 	}
 
 	// The hover text. It says how many machines are reachable rather than naming one, because a name long

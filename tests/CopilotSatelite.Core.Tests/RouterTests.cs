@@ -32,7 +32,7 @@ public sealed class RouterTests : IDisposable
 		var binding = desktop.Bind(share.ShareId, m_proxy);
 
 		var laptop = new GrantBook();
-		laptop.Adopt(binding, "peer-device");
+		laptop.Adopt(binding, "peer-device", "Session");
 
 		return (desktop, laptop, binding.BindingId);
 	}
@@ -310,7 +310,7 @@ public sealed class RouterTests : IDisposable
 		desktop_grants.Unshare(share.ShareId);
 
 		var laptop_grants = new GrantBook();
-		laptop_grants.Adopt(binding, "desktop");
+		laptop_grants.Adopt(binding, "desktop", "Session");
 
 		using var desktop_store = NewStore();
 		using var laptop_store = NewStore();

@@ -372,7 +372,7 @@ public sealed class HostTests : IAsyncLifetime
 		var proxy = Make.Session();
 		var worker = Make.Session();
 		var binding = ShareAndBind(worker, proxy);
-		m_grants.Adopt(binding, "peer-device");
+		m_grants.Adopt(binding, "peer-device", "Session");
 
 		using var client = await JoinAsync(worker);
 		var inbound = Make.Envelope(EEnvelopeKind.Task, proxy, worker, binding.BindingId);
@@ -391,7 +391,7 @@ public sealed class HostTests : IAsyncLifetime
 		var proxy = Make.Session();
 		var worker = Make.Session();
 		var binding = ShareAndBind(worker, proxy);
-		m_grants.Adopt(binding, "peer-device");
+		m_grants.Adopt(binding, "peer-device", "Session");
 
 		using var client = await JoinAsync(worker);
 		var inbound = Make.Envelope(EEnvelopeKind.Task, proxy, worker, binding.BindingId);
@@ -412,7 +412,7 @@ public sealed class HostTests : IAsyncLifetime
 		var proxy = Make.Session();
 		var worker = Make.Session();
 		var binding = ShareAndBind(worker, proxy);
-		m_grants.Adopt(binding, "peer-device");
+		m_grants.Adopt(binding, "peer-device", "Session");
 
 		using var client = await JoinAsync(worker);
 		var inbound = Make.Envelope(EEnvelopeKind.Task, proxy, worker, binding.BindingId);
@@ -438,7 +438,7 @@ public sealed class HostTests : IAsyncLifetime
 		var proxy = Make.Session();
 		var worker = Make.Session();
 		var binding = ShareAndBind(worker, proxy);
-		m_grants.Adopt(binding, "peer-device");
+		m_grants.Adopt(binding, "peer-device", "Session");
 
 		using var client = await JoinAsync(worker);
 		var inbound = Make.Envelope(EEnvelopeKind.Task, proxy, worker, binding.BindingId);
@@ -459,7 +459,7 @@ public sealed class HostTests : IAsyncLifetime
 		var proxy = Make.Session();
 		var worker = Make.Session();
 		var binding = ShareAndBind(worker, proxy);
-		m_grants.Adopt(binding, "peer-device");
+		m_grants.Adopt(binding, "peer-device", "Session");
 
 		var client = await JoinAsync(worker);
 		var inbound = Make.Envelope(EEnvelopeKind.Task, proxy, worker, binding.BindingId);
@@ -477,7 +477,7 @@ public sealed class HostTests : IAsyncLifetime
 		var proxy = Make.Session();
 		var worker = Make.Session();
 		var binding = ShareAndBind(worker, proxy);
-		m_grants.Adopt(binding, "peer-device");
+		m_grants.Adopt(binding, "peer-device", "Session");
 
 		var inbound = Make.Envelope(EEnvelopeKind.Task, proxy, worker, binding.BindingId);
 		Assert.False(await m_host.AcceptFromPeerAsync(inbound, m_cancel.Token));
@@ -494,7 +494,7 @@ public sealed class HostTests : IAsyncLifetime
 		var proxy = Make.Session();
 		var worker = Make.Session();
 		var binding = ShareAndBind(worker, proxy);
-		m_grants.Adopt(binding, "peer-device");
+		m_grants.Adopt(binding, "peer-device", "Session");
 
 		using var worker_client = await JoinAsync(worker);
 		var inbound = Make.Envelope(EEnvelopeKind.Task, proxy, worker, binding.BindingId);

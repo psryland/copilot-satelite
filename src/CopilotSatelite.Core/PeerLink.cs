@@ -32,6 +32,9 @@ public sealed record PeerOffer(string ShareId, string Label);
 public sealed record PeerOffersRequest;
 public sealed record PeerOffersResult(IReadOnlyList<PeerOffer> Offers);
 public sealed record PeerBindRequest(string ShareId, SessionRef Proxy);
+
+// The worker label lets the proxy machine name the session it now controls without another round trip.
+public sealed record PeerBindResult(Binding Binding, string WorkerLabel);
 public sealed record PeerRevokeRequest(string BindingId, string Reason);
 public sealed record PeerAcknowledged(string Id);
 public sealed record PeerFailure(string Reason);
@@ -445,7 +448,8 @@ public sealed class PeerSession(Store store, GrantBook grants)
 						var request = frame.Payload.Deserialize<PeerBindRequest>(PeerLink.Json)
 							?? throw new ProtocolException("A bind frame carried no request.");
 						var binding = m_grants.Bind(request.ShareId, request.Proxy, link.Peer.DeviceId);
-						await link.RespondAsync(frame.CorrelationId, new BindResult(binding), cancel).ConfigureAwait(false);
+						var record = m_grants.Find(binding.BindingId) ?? throw new ProtocolException("The binding was revoked while it was being made.");
+						await link.RespondAsync(frame.CorrelationId, new PeerBindResult(binding, record.WorkerLabel), cancel).ConfigureAwait(false);
 					}
 					catch (ProtocolException error)
 					{

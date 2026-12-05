@@ -162,6 +162,16 @@ public sealed class BridgeService : IDisposable
 		SessionsChanged?.Invoke();
 	}
 
+	// Ends this machine's control of a session on another machine. The peer is told so its session is free to be
+	// controlled again; a peer that cannot be reached learns of it when the link resumes.
+	public async Task StopControllingAsync(string binding_id, CancellationToken cancel = default)
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace(binding_id);
+		m_grants.Revoke(binding_id, "control_stopped");
+		await m_router.RevokeAsync(binding_id, "control_stopped", cancel).ConfigureAwait(false);
+		SessionsChanged?.Invoke();
+	}
+
 	// What can honestly be said about each machine right now.
 	public IReadOnlyDictionary<string, EPeerPresence> Presence()
 	{

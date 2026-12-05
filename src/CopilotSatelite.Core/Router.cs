@@ -231,11 +231,11 @@ public sealed class PeerRouter(Store store, GrantBook grants, string device_id, 
 	public async Task<Binding> BindAsync(string share_id, SessionRef proxy, CancellationToken cancel)
 	{
 		var link = await LinkAsync(cancel).ConfigureAwait(false);
-		var result = await link.RequestAsync<PeerBindRequest, BindResult>(
+		var result = await link.RequestAsync<PeerBindRequest, PeerBindResult>(
 			EPeerFrameKind.Bind,
 			new PeerBindRequest(share_id, proxy),
 			cancel).ConfigureAwait(false);
-		return m_grants.Adopt(result.Binding, link.Peer.DeviceId);
+		return m_grants.Adopt(result.Binding, link.Peer.DeviceId, result.WorkerLabel);
 	}
 
 	// Live notification gives the connected machine an immediate answer. The persisted revocation in every

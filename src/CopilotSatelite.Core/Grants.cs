@@ -18,8 +18,9 @@ public enum EBindingState
 public sealed record Share(string ShareId, SessionRef Worker, string PeerDeviceId, string Label);
 
 // The peer is retained independently of the share because the proxy side adopts a binding but does not own
-// the share it came from. Forgetting that peer must still revoke the authority it introduced.
-public sealed record BindingRecord(Binding Binding, string PeerDeviceId, EBindingState State, string? Reason = null);
+// the share it came from. Forgetting that peer must still revoke the authority it introduced. WorkerLabel is the
+// worker session's display name when the binding was made; it is display-only, like a share's label.
+public sealed record BindingRecord(Binding Binding, string PeerDeviceId, string WorkerLabel, EBindingState State, string? Reason = null);
 
 // Grants and bindings decide who may submit work into a session. The rule everywhere is that authority comes
 // from the connection and the recorded grant, never from an identifier supplied in a message or tool argument.
@@ -163,7 +164,7 @@ public sealed class GrantBook
 		}
 
 		var binding = new Binding(Ids.New(), share.ShareId, proxy, share.Worker);
-		var record = new BindingRecord(binding, share.PeerDeviceId, EBindingState.Active);
+		var record = new BindingRecord(binding, share.PeerDeviceId, share.Label, EBindingState.Active);
 		m_store?.SaveBinding(record);
 		m_bindings[binding.BindingId] = record;
 		return binding;
@@ -215,14 +216,18 @@ public sealed class GrantBook
 
 	// The peer owns the share, so the binding it created has to be recorded here before its work can be
 	// authorized. Adopting the same binding again is how a reconnect re-establishes it without forking the
-	// conversation; adopting a conflicting definition of an existing binding is refused.
-	public Binding Adopt(Binding binding, string peer_device_id)
+	// conversation; adopting a conflicting definition of an existing binding is refused. The worker label is the
+	// name the peer gave the controlled session, and it is not part of the binding's identity.
+	public Binding Adopt(Binding binding, string peer_device_id, string worker_label)
 	{
 		if (!binding.Proxy.IsValid || !binding.Worker.IsValid)
 			throw new ProtocolException("An adopted binding must name valid session generations.");
 
 		if (string.IsNullOrWhiteSpace(peer_device_id))
 			throw new ProtocolException("An adopted binding must name the authenticated peer that created it.");
+
+		if (string.IsNullOrWhiteSpace(worker_label))
+			throw new ProtocolException("An adopted binding must name the session it controls.");
 
 		lock (m_lock)
 		{
@@ -240,7 +245,7 @@ public sealed class GrantBook
 			if (bound is not null)
 				throw new ProtocolException("That worker session is already bound to a proxy.");
 
-			var record = new BindingRecord(binding, peer_device_id, EBindingState.Active);
+			var record = new BindingRecord(binding, peer_device_id, worker_label.Trim(), EBindingState.Active);
 			m_store?.SaveBinding(record);
 			m_bindings[binding.BindingId] = record;
 			return binding;

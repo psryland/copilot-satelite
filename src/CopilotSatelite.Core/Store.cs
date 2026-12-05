@@ -68,9 +68,30 @@ public sealed class Store : IDisposable
 				worker_instance_id text not null,
 				peer_device_id text not null,
 				state text not null,
-				reason text
+				reason text,
+				worker_label text not null
 			)
 			""");
+
+		// Stores created before bindings recorded the controlled session's name gain the column once.
+		// Their existing rows get a generic name because the real one was never received.
+		if (!HasColumn("bindings", "worker_label"))
+			Execute("alter table bindings add column worker_label text not null default 'Session'");
+	}
+
+	// Whether an existing table already has a column, for one-time schema upgrades.
+	private bool HasColumn(string table, string column)
+	{
+		// Each row of table_info describes one column, with its name in the second field.
+		using var command = m_db.CreateCommand();
+		command.CommandText = $"pragma table_info({table})";
+		using var reader = command.ExecuteReader();
+		while (reader.Read())
+		{
+			if (reader.GetString(1) == column)
+				return true;
+		}
+		return false;
 	}
 
 	private void Execute(string sql)
@@ -109,7 +130,7 @@ public sealed class Store : IDisposable
 			using var command = m_db.CreateCommand();
 			command.CommandText = """
 				select binding_id, share_id, proxy_session_id, proxy_instance_id,
-				       worker_session_id, worker_instance_id, peer_device_id, state, reason
+				       worker_session_id, worker_instance_id, peer_device_id, state, reason, worker_label
 				from bindings
 				""";
 			using var reader = command.ExecuteReader();
@@ -124,6 +145,7 @@ public sealed class Store : IDisposable
 				bindings.Add(new BindingRecord(
 					binding,
 					reader.GetString(6),
+					reader.GetString(9),
 					Enum.Parse<EBindingState>(reader.GetString(7)),
 					reader.IsDBNull(8) ? null : reader.GetString(8)));
 			}
@@ -173,10 +195,10 @@ public sealed class Store : IDisposable
 			command.CommandText = """
 				insert into bindings (
 					binding_id, share_id, proxy_session_id, proxy_instance_id,
-					worker_session_id, worker_instance_id, peer_device_id, state, reason)
+					worker_session_id, worker_instance_id, peer_device_id, state, reason, worker_label)
 				values (
 					$id, $share, $proxy_session, $proxy_instance,
-					$worker_session, $worker_instance, $peer, $state, $reason)
+					$worker_session, $worker_instance, $peer, $state, $reason, $worker_label)
 				on conflict(binding_id) do update set
 					share_id = excluded.share_id,
 					proxy_session_id = excluded.proxy_session_id,
@@ -185,7 +207,8 @@ public sealed class Store : IDisposable
 					worker_instance_id = excluded.worker_instance_id,
 					peer_device_id = excluded.peer_device_id,
 					state = excluded.state,
-					reason = excluded.reason
+					reason = excluded.reason,
+					worker_label = excluded.worker_label
 				""";
 			command.Parameters.AddWithValue("$id", record.Binding.BindingId);
 			command.Parameters.AddWithValue("$share", record.Binding.ShareId);
@@ -196,6 +219,7 @@ public sealed class Store : IDisposable
 			command.Parameters.AddWithValue("$peer", record.PeerDeviceId);
 			command.Parameters.AddWithValue("$state", record.State.ToString());
 			command.Parameters.AddWithValue("$reason", (object?)record.Reason ?? DBNull.Value);
+			command.Parameters.AddWithValue("$worker_label", record.WorkerLabel);
 			command.ExecuteNonQuery();
 		}
 	}

@@ -8,6 +8,29 @@ public sealed class StoreTests : IDisposable
 {
 	private readonly string m_path = Path.Combine(Path.GetTempPath(), $"satelite-{Ids.New()}.db");
 
+	// A store written before bindings carried the controlled session's name still opens, and its bindings get a generic name.
+	[Fact]
+	public void A_binding_saved_before_names_were_recorded_loads_with_a_generic_name()
+	{
+		// Write a bindings table in the earlier layout, which has no worker_label column.
+		using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={m_path};Pooling=False"))
+		{
+			db.Open();
+			using var command = db.CreateCommand();
+			command.CommandText = """
+				create table bindings (
+					binding_id text primary key, share_id text not null, proxy_session_id text not null, proxy_instance_id text not null,
+					worker_session_id text not null, worker_instance_id text not null, peer_device_id text not null, state text not null, reason text);
+				insert into bindings values ('b1', 's1', 'ps', 'pi', 'ws', 'wi', 'laptop', 'Active', null);
+				""";
+			command.ExecuteNonQuery();
+		}
+
+		using var store = new Store(m_path);
+		var record = Assert.Single(store.LoadBindings());
+		Assert.Equal("Session", record.WorkerLabel);
+	}
+
 	[Fact]
 	public void A_message_accepted_by_the_store_survives_a_restart()
 	{

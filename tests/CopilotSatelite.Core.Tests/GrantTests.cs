@@ -135,7 +135,7 @@ public class GrantTests
 		var peer = new GrantBook();
 		var binding = Bind();
 
-		peer.Adopt(binding, "peer-device");
+		peer.Adopt(binding, "peer-device", "Session");
 
 		peer.Authorize(Make.Envelope(EEnvelopeKind.Task, m_proxy, m_worker, binding.BindingId));
 	}
@@ -146,8 +146,8 @@ public class GrantTests
 		var peer = new GrantBook();
 		var binding = Bind();
 
-		peer.Adopt(binding, "peer-device");
-		peer.Adopt(binding, "peer-device");
+		peer.Adopt(binding, "peer-device", "Session");
+		peer.Adopt(binding, "peer-device", "Session");
 
 		Assert.Single(peer.Bindings);
 	}
@@ -157,22 +157,22 @@ public class GrantTests
 	{
 		var peer = new GrantBook();
 		var binding = Bind();
-		peer.Adopt(binding, "peer-device");
+		peer.Adopt(binding, "peer-device", "Session");
 
 		var impostor = binding with { Proxy = Make.Session() };
 
-		Assert.Throws<ProtocolException>(() => peer.Adopt(impostor, "peer-device"));
+		Assert.Throws<ProtocolException>(() => peer.Adopt(impostor, "peer-device", "Session"));
 	}
 
 	[Fact]
 	public void Adoption_cannot_be_used_to_attach_a_second_proxy_to_an_already_bound_session()
 	{
 		var peer = new GrantBook();
-		peer.Adopt(Bind(), "peer-device");
+		peer.Adopt(Bind(), "peer-device", "Session");
 
 		var rival = new Binding(Ids.New(), Ids.New(), Make.Session(), m_worker);
 
-		Assert.Throws<ProtocolException>(() => peer.Adopt(rival, "peer-device"));
+		Assert.Throws<ProtocolException>(() => peer.Adopt(rival, "peer-device", "Session"));
 	}
 
 	[Fact]
@@ -181,7 +181,7 @@ public class GrantTests
 		var peer = new GrantBook();
 		var binding = new Binding(Ids.New(), Ids.New(), new SessionRef("not-an-id", "also-not"), m_worker);
 
-		Assert.Throws<ProtocolException>(() => peer.Adopt(binding, "peer-device"));
+		Assert.Throws<ProtocolException>(() => peer.Adopt(binding, "peer-device", "Session"));
 		Assert.Empty(peer.Bindings);
 	}
 
@@ -218,6 +218,7 @@ public class GrantTests
 			var record = Assert.Single(restored.Bindings);
 			Assert.Equal(binding, record.Binding);
 			Assert.Equal("peer-device", record.PeerDeviceId);
+			Assert.Equal("Laptop session", record.WorkerLabel);
 			Assert.Equal(EBindingState.Active, record.State);
 		}
 		finally
@@ -225,6 +226,37 @@ public class GrantTests
 			foreach (var suffix in new[] { "", "-wal", "-shm" })
 				File.Delete(path + suffix);
 		}
+	}
+
+	// The proxy side has no share to read a name from, so it keeps the worker session's label it was given when it adopted the binding.
+	[Fact]
+	public void An_adopted_binding_keeps_the_worker_label_across_a_store_reopening()
+	{
+		var path = StorePath();
+		try
+		{
+			var binding = Bind();
+			using (var store = new Store(path))
+				new GrantBook(store).Adopt(binding, "peer-device", "  Physics sandbox ");
+
+			using var reopened = new Store(path);
+			var record = Assert.Single(new GrantBook(reopened).Bindings);
+			Assert.Equal("Physics sandbox", record.WorkerLabel);
+		}
+		finally
+		{
+			foreach (var suffix in new[] { "", "-wal", "-shm" })
+				File.Delete(path + suffix);
+		}
+	}
+
+	[Fact]
+	public void Adopting_a_binding_without_a_worker_label_is_refused()
+	{
+		var peer = new GrantBook();
+
+		Assert.Throws<ProtocolException>(() => peer.Adopt(Bind(), "peer-device", " "));
+		Assert.Empty(peer.Bindings);
 	}
 
 	[Fact]

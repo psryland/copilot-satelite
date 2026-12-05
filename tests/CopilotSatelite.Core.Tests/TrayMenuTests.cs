@@ -296,7 +296,8 @@ public class TrayMenuTests
 		};
 
 		var row = TrayMenu.Build(state).Single(i => i.Kind == ETrayItemKind.SharedSession);
-		Assert.Equal("Physics sandbox — controllable from Laptop", row.Text);
+		Assert.Equal("Physics sandbox (Laptop)", row.Text);
+		Assert.Equal(ETrayRowIcon.ControllableFromPeer, row.Icon);
 		Assert.Equal("share-1", row.ShareId);
 		Assert.Equal("laptop", row.DeviceId);
 	}
@@ -312,7 +313,25 @@ public class TrayMenuTests
 		};
 
 		var row = TrayMenu.Build(state).Single(i => i.Kind == ETrayItemKind.SharedSession);
-		Assert.Equal("Physics sandbox — controlled from Laptop", row.Text);
+		Assert.Equal("Physics sandbox (Laptop)", row.Text);
+		Assert.Equal(ETrayRowIcon.ControlledFromPeer, row.Icon);
+	}
+
+	// A local session driving a session elsewhere is listed by the remote session's name and the machine it runs on.
+	[Fact]
+	public void A_session_controlled_from_here_is_listed_with_its_machine()
+	{
+		var binding = new Binding("binding-1", "share-9", Make.Session(), Make.Session());
+		var state = State("desktop", Peer("laptop", "Laptop")) with
+		{
+			Controlling = [new BindingRecord(binding, "laptop", "Physics sandbox", EBindingState.Active)],
+		};
+
+		var row = TrayMenu.Build(state).Single(i => i.Kind == ETrayItemKind.ControllingSession);
+		Assert.Equal("Physics sandbox (Laptop)", row.Text);
+		Assert.Equal(ETrayRowIcon.ControllingPeer, row.Icon);
+		Assert.Equal("binding-1", row.BindingId);
+		Assert.True(row.Enabled);
 	}
 
 	// A row that should not exist must be recognisable rather than plausible, so an offer to a machine that is
@@ -326,7 +345,7 @@ public class TrayMenuTests
 		};
 
 		var row = TrayMenu.Build(state).Single(i => i.Kind == ETrayItemKind.SharedSession);
-		Assert.Equal("Physics sandbox — controllable from a-machine-that-is-gone", row.Text);
+		Assert.Equal("Physics sandbox (a-machine-that-is-gone)", row.Text);
 	}
 
 	// Offers settle into a fixed order so a row does not move out from under the pointer.

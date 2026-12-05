@@ -101,7 +101,7 @@ public sealed class ProtocolException(string message) : Exception(message);
 public static class Protocol
 {
 	// Bumped only for a wire-incompatible change. A peer announcing a different version is refused, not guessed at.
-	public const int Version = 4;
+	public const int Version = 5;
 
 	// Ten MiB of decoded image data expands by one third in JSON base64. The remaining space covers prompt and
 	// envelope metadata while retaining a hard storage bound for an authenticated peer.
