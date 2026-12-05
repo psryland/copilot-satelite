@@ -71,8 +71,8 @@ public sealed record TrayState
 	// The active bindings through which a session on this machine controls a session on another machine.
 	public IReadOnlyList<BindingRecord> Controlling { get; init; } = [];
 
-	// Offers currently available from the connected paired machine.
-	public IReadOnlyList<PeerOffer> Offers { get; init; } = [];
+	// Offers currently available from the connected paired machines.
+	public IReadOnlyList<MachineOffer> Offers { get; init; } = [];
 
 	// True only while the add-a-machine window is open, which is also the only time this machine announces itself.
 	public bool Adding { get; init; }
@@ -194,23 +194,22 @@ public static class TrayMenu
 		return $"Let {machine} control a session…";
 	}
 
-	// The row that takes control of a session offered by a connected machine. It names that machine when exactly one is connected.
+	// The row that takes control of a session offered by a connected machine. It names that machine when all offers come from one.
 	public static string TakeControlText(TrayState state)
 	{
-		// Offers are only fetched from a connected machine, so a single connected machine is their source.
+		// Each offer records the machine it came from.
 		ArgumentNullException.ThrowIfNull(state);
-		var connected = state.Peers.Where(p => PresenceOf(state, p.DeviceId) == EPeerPresence.Connected).ToArray();
-		var machine = connected.Length == 1 ? connected[0].DisplayName : AnotherMachineText;
+		var sources = state.Offers.Select(o => o.PeerDeviceId).Distinct(StringComparer.Ordinal).Count();
+		var machine = sources == 1 ? state.Offers[0].PeerName : AnotherMachineText;
 		return $"Control a session on {machine}…";
 	}
 
-	// The row that starts a new session on a paired machine and controls it from here. It names the machine whenever only one could be meant.
+	// The row that starts a new session on a paired machine and controls it from here. It names the machine when only one is paired.
 	public static string StartRemoteText(TrayState state)
 	{
-		// A single connected machine is the one a request would reach; otherwise a single paired machine is the only one it could reach.
+		// The dialog lets the user choose among several paired machines, so only a single one is named here.
 		ArgumentNullException.ThrowIfNull(state);
-		var connected = state.Peers.Where(p => PresenceOf(state, p.DeviceId) == EPeerPresence.Connected).ToArray();
-		var machine = connected.Length == 1 ? connected[0].DisplayName : state.Peers.Count == 1 ? state.Peers[0].DisplayName : AnotherMachineText;
+		var machine = state.Peers.Count == 1 ? state.Peers[0].DisplayName : AnotherMachineText;
 		return $"Start a session on {machine}…";
 	}
 

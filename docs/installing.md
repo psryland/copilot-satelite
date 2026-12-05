@@ -191,9 +191,10 @@ does not yet provide keepalive or progress chunks during a long profiling or UI 
 ## Starting a new session on another machine
 
 Instead of allowing and taking control of sessions that already exist, the tray can create both
-ends at once. Right-click the tray icon and choose **Start a session on {machine}…**. The window
-lists the repositories configured in Copilot on that machine; filter, pick one, and choose
-**Create**. Satelite then:
+ends at once. Right-click the tray icon and choose **Start a session on {machine}…** (with several
+paired machines, **Start a session on another machine…**). Pick the machine; the window then lists
+the repositories configured in Copilot there and the models it offers. Filter, pick a repository,
+optionally pick a model (otherwise Copilot's default is used), and choose **Create**. Satelite then:
 
 1. starts a new Copilot session on that repository on the other machine, using the repository's
    existing checkout rather than a new worktree, and allows this machine to control it;
@@ -208,6 +209,19 @@ described above.
 Both machines need at least one Copilot session open, because Satelite creates sessions through
 Copilot's own tools in a connected session. The row is unavailable until a machine is paired.
 Both machines must run this version or later.
+
+### Ending a session
+
+Each session this PC controls has a row in the tray menu. Its submenu offers **Stop controlling**,
+which leaves both sessions open, and **End session**, which archives the session on the other
+machine, stops control, and archives the controlling chat here. Archived sessions can be restored
+in the Copilot app.
+
+### Several machines
+
+A PC stays connected to every paired machine at once, so it can control sessions on several
+machines, and be controlled from several, at the same time. Lists of shared sessions ask every
+paired machine. A paired machine that is switched off can delay such a list by up to 30 seconds.
 
 The sending bridge requires the receiving bridge to acknowledge that each prompt was durably
 recorded. If a connection appears open but the other PC does not acknowledge within 30 seconds,

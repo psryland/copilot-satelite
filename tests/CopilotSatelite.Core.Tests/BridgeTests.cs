@@ -35,7 +35,7 @@ public sealed class BridgeTests : IDisposable
 
 		// The laptop does not own the share, so it records the binding the desktop created.
 		var laptop = new GrantBook();
-		laptop.Adopt(binding, "peer-device", "Session");
+		laptop.Adopt(binding, "desktop", "Session");
 
 		return (desktop, laptop, binding.BindingId);
 	}
@@ -100,8 +100,8 @@ public sealed class BridgeTests : IDisposable
 		var laptop_session = new PeerSession(laptop_store, laptop_grants);
 
 		await Task.WhenAll(
-			desktop_link.ExchangeResumeAsync(desktop_session.DescribeResume("desktop", [binding_id]), m_cancel.Token),
-			laptop_link.ExchangeResumeAsync(laptop_session.DescribeResume("laptop", [binding_id]), m_cancel.Token));
+			desktop_link.ExchangeResumeAsync(desktop_session.DescribeResume("desktop", "laptop"), m_cancel.Token),
+			laptop_link.ExchangeResumeAsync(laptop_session.DescribeResume("laptop", "desktop"), m_cancel.Token));
 
 		var pumping = laptop_session.PumpAsync(laptop_link, m_cancel.Token);
 		var responses = CompleteResponsesAsync(desktop_link, 1);
@@ -138,8 +138,8 @@ public sealed class BridgeTests : IDisposable
 		var laptop_session = new PeerSession(laptop_store, laptop_grants);
 
 		await Task.WhenAll(
-			desktop_link.ExchangeResumeAsync(desktop_session.DescribeResume("desktop", [binding_id]), m_cancel.Token),
-			laptop_link.ExchangeResumeAsync(laptop_session.DescribeResume("laptop", [binding_id]), m_cancel.Token));
+			desktop_link.ExchangeResumeAsync(desktop_session.DescribeResume("desktop", "laptop"), m_cancel.Token),
+			laptop_link.ExchangeResumeAsync(laptop_session.DescribeResume("laptop", "desktop"), m_cancel.Token));
 
 		var responses = CompleteResponsesAsync(desktop_link, 2);
 		var replaying = desktop_session.ReplayAsync(desktop_link, [binding_id], m_cancel.Token);
@@ -189,8 +189,8 @@ public sealed class BridgeTests : IDisposable
 		var laptop_session = new PeerSession(laptop_store, laptop_grants);
 
 		await Task.WhenAll(
-			desktop_link.ExchangeResumeAsync(desktop_session.DescribeResume("desktop", [binding_id]), m_cancel.Token),
-			laptop_link.ExchangeResumeAsync(laptop_session.DescribeResume("laptop", [binding_id]), m_cancel.Token));
+			desktop_link.ExchangeResumeAsync(desktop_session.DescribeResume("desktop", "laptop"), m_cancel.Token),
+			laptop_link.ExchangeResumeAsync(laptop_session.DescribeResume("laptop", "desktop"), m_cancel.Token));
 
 		var responses = CompleteResponsesAsync(desktop_link, 1);
 		var pumping = laptop_session.PumpAsync(laptop_link, m_cancel.Token);
@@ -222,8 +222,8 @@ public sealed class BridgeTests : IDisposable
 
 		// The exchange is a round trip, so the peer has to take part even though it never acknowledges the work.
 		await Task.WhenAll(
-			desktop_link.ExchangeResumeAsync(desktop_session.DescribeResume("desktop", [binding_id]), m_cancel.Token),
-			laptop_link.ExchangeResumeAsync(laptop_session.DescribeResume("laptop", [binding_id]), m_cancel.Token));
+			desktop_link.ExchangeResumeAsync(desktop_session.DescribeResume("desktop", "laptop"), m_cancel.Token),
+			laptop_link.ExchangeResumeAsync(laptop_session.DescribeResume("laptop", "desktop"), m_cancel.Token));
 
 		// The peer never acknowledges, so the sender cannot know whether the work was admitted.
 		var replaying = desktop_session.ReplayAsync(desktop_link, [binding_id], m_cancel.Token);

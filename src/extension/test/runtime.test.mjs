@@ -19,8 +19,8 @@ function FakeBridge({ fail_submit = false, peer_connected = true, binding_state 
 			if (kind === "status")
 			{
 				return Promise.resolve({
-					peer_connected,
-					bindings: [{ binding_id: "b".repeat(32), state: binding_state }],
+					machines: [],
+					bindings: [{ binding_id: "b".repeat(32), state: binding_state, peer_connected }],
 				});
 			}
 

@@ -409,7 +409,7 @@ public class TrayMenuTests
 		var state = State("desktop", Peer("laptop", "Laptop")) with
 		{
 			Presence = new Dictionary<string, EPeerPresence> { ["laptop"] = EPeerPresence.Connected },
-			Offers = [new PeerOffer("share-1", "Physics sandbox")],
+			Offers = [new MachineOffer("share-1", "Physics sandbox", "laptop", "Laptop")],
 		};
 
 		var row = ConnectRow(state);
@@ -425,7 +425,7 @@ public class TrayMenuTests
 	{
 		var state = State("desktop", Peer("laptop", "Laptop")) with
 		{
-			Offers = [new PeerOffer("share-1", "Physics sandbox")],
+			Offers = [new MachineOffer("share-1", "Physics sandbox", "laptop", "Laptop")],
 			Sessions = [],
 		};
 
@@ -454,12 +454,12 @@ public class TrayMenuTests
 		// The only paired machine.
 		Assert.Equal("Start a session on Laptop…", StartRow(State("desktop", Peer("laptop", "Laptop"))).Text);
 
-		// The only connected one of several.
+		// Several paired machines are chosen in the dialog, so none is named.
 		var state = State("desktop", Peer("laptop", "Laptop"), Peer("tablet", "Tablet")) with
 		{
 			Presence = new Dictionary<string, EPeerPresence> { ["tablet"] = EPeerPresence.Connected },
 		};
 		Assert.True(StartRow(state).Enabled);
-		Assert.Equal("Start a session on Tablet…", StartRow(state).Text);
+		Assert.Equal("Start a session on another machine…", StartRow(state).Text);
 	}
 }

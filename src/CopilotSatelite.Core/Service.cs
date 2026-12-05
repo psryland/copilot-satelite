@@ -12,12 +12,11 @@ public enum ELaunchStep
 }
 
 // The bridge for one machine, assembled and running: it serves the sessions that connect over the local pipe,
-// accepts the paired machine when it calls, and calls the paired machine when it does not.
+// accepts paired machines when they call, and calls paired machines when they do not.
 //
-// One machine talks to one other machine at a time. That is the shape of the bridge underneath, which carries a
-// single peer link and reports a single connected device, and it matches what this is for: a desktop and a
-// laptop. Several machines may be paired and any of them may be the one that connects, but they do not all
-// connect at once, and a second machine calling while one is connected is turned away rather than queued.
+// Every paired machine may be connected at once, each over its own link. Each machine is dialled directly, and met
+// through the relay while there is a reason to reach it, independently of the others, so one machine being switched
+// off never delays another.
 public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 {
 	private readonly MachineIdentity m_identity;
@@ -32,10 +31,10 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 	private volatile RelayEndpoint? m_relay;
 	private readonly TimeProvider m_time;
 	private readonly Dictionary<string, EPeerPresence> m_presence = [];
+	private readonly Dictionary<string, DateTimeOffset> m_wanted_until = [];
 	private readonly Lock m_lock = new();
 	private List<PairedPeer> m_peers;
-	private CancellationTokenSource? m_dialling;
-	private DateTimeOffset m_wanted_until;
+	private CancellationTokenSource? m_reaching;
 
 	// How long a request for the paired machine keeps the relay in use after it is made, so the follow-up a user
 	// makes straight after browsing offers does not have to wait for the relay again.
@@ -71,7 +70,7 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 		m_relay = relay;
 		m_time = time ?? TimeProvider.System;
 		m_peers = [.. peers];
-		m_router = new PeerRouter(store, m_grants, identity.DeviceId, launcher: this);
+		m_router = new PeerRouter(store, m_grants, identity.DeviceId, launcher: this, paired: () => Paired().Select(x => x.DeviceId));
 		m_host = new BridgeHost(store, m_grants, m_router);
 		m_endpoint = new LocalEndpoint(pipe_name, m_registry);
 		Port = port;
@@ -108,40 +107,48 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 	// Raised when a session connects or disconnects, so the tray offers what is actually there.
 	public event Action? SessionsChanged;
 
-	// Reads the live offers from the connected paired machine.
+	// Reads the live offers from every connected paired machine.
 	public Task<OffersResult> OffersAsync(CancellationToken cancel = default)
 	{
 		return m_host.OffersAsync(cancel);
 	}
 
 	// Connects an offer through the selected local Copilot session.
-	public Task ConnectAsync(SessionRef proxy, PeerOffer offer, string peer_name, CancellationToken cancel = default)
+	public Task ConnectAsync(SessionRef proxy, MachineOffer offer, CancellationToken cancel = default)
 	{
 		ArgumentNullException.ThrowIfNull(offer);
-		ArgumentException.ThrowIfNullOrWhiteSpace(peer_name);
-		return m_host.ConnectAsync(proxy, offer, peer_name, cancel);
+		return m_host.ConnectAsync(proxy, offer, cancel);
 	}
 
 	// How long a newly created Copilot session is given to start and connect to the bridge.
 	public static readonly TimeSpan SessionStartPatience = TimeSpan.FromSeconds(90);
 
-	// Reads the repositories configured in the Copilot app on the connected paired machine.
-	public Task<PeerProjects> RemoteProjectsAsync(CancellationToken cancel = default)
+	// Reads the repositories configured in the Copilot app on the paired machine 'peer', bringing its link up if needed.
+	public Task<PeerProjects> RemoteProjectsAsync(PairedPeer peer, CancellationToken cancel = default)
 	{
-		return m_router.ProjectsAsync(cancel);
+		ArgumentNullException.ThrowIfNull(peer);
+		return m_router.ProjectsAsync(peer.DeviceId, cancel);
+	}
+
+	// Reads the models the Copilot app on the paired machine 'peer' can run, its preferred default first.
+	public Task<IReadOnlyList<CopilotModel>> RemoteModelsAsync(PairedPeer peer, CancellationToken cancel = default)
+	{
+		ArgumentNullException.ThrowIfNull(peer);
+		return m_router.ModelsAsync(peer.DeviceId, cancel);
 	}
 
 	// Starts a Copilot session on 'project' on the paired machine 'peer', starts a chat on this machine, and makes the
-	// chat control the remote session. 'progress' reports each step as it begins, so a failure can name the step.
+	// chat control the remote session. A null 'model' uses Copilot's default on 'peer'; this machine's chat always uses
+	// its own default, because it only relays. 'progress' reports each step as it begins, so a failure can name the step.
 	// A remote session already started stays offered to this machine if a later step fails.
-	public async Task<ConnectedSession> LaunchRemoteAsync(PairedPeer peer, CopilotProject project, IProgress<ELaunchStep>? progress = null, CancellationToken cancel = default)
+	public async Task<ConnectedSession> LaunchRemoteAsync(PairedPeer peer, CopilotProject project, string? model, IProgress<ELaunchStep>? progress = null, CancellationToken cancel = default)
 	{
 		ArgumentNullException.ThrowIfNull(peer);
 		ArgumentNullException.ThrowIfNull(project);
 
 		// The worker session and its offer are created by the paired machine, which owns them.
 		progress?.Report(ELaunchStep.StartingRemote);
-		var offer = await m_router.LaunchAsync(peer, project.Id, cancel).ConfigureAwait(false);
+		var offer = await m_router.LaunchAsync(peer.DeviceId, project.Id, model, cancel).ConfigureAwait(false);
 
 		// The controller needs no repository, so it is a chat. It must connect to the bridge before it can bind.
 		progress?.Report(ELaunchStep.StartingLocal);
@@ -151,8 +158,26 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 
 		// Binding is the same step the tray's Connect performs, so the chat ends up exactly as if the user had connected it.
 		progress?.Report(ELaunchStep.Connecting);
-		await m_host.ConnectAsync(controller.Session, new PeerOffer(offer.ShareId, offer.Label), peer.DisplayName, cancel).ConfigureAwait(false);
+		await m_host.ConnectAsync(controller.Session, new MachineOffer(offer.ShareId, offer.Label, peer.DeviceId, peer.DisplayName), cancel).ConfigureAwait(false);
 		return controller;
+	}
+
+	// Ends a session this machine controls: the other machine archives its session, control stops, and this
+	// machine's controlling session is archived too. If the other machine cannot archive its session, nothing else is
+	// changed, so the user can stop control on its own instead.
+	public async Task EndRemoteSessionAsync(string binding_id, CancellationToken cancel = default)
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace(binding_id);
+		var record = m_grants.Find(binding_id) ?? throw new ProtocolException("There is no such binding.");
+
+		// The worker goes first, while the binding still proves this machine controls it.
+		await m_router.ArchiveAsync(binding_id, cancel).ConfigureAwait(false);
+		await StopControllingAsync(binding_id, cancel).ConfigureAwait(false);
+
+		// The controlling session is archived last, after it has been told control ended.
+		var controller = m_host.HostSessionIdOf(record.Binding.Proxy)
+			?? throw new ProtocolException("The remote session was archived, but the controlling session here is not connected, so archive it yourself.");
+		await m_host.ArchiveAsync(controller, cancel).ConfigureAwait(false);
 	}
 
 	// Lists this machine's Copilot repositories for a paired machine.
@@ -161,9 +186,15 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 		return m_host.RepositoriesAsync(cancel);
 	}
 
+	// Lists the models this machine's Copilot app can run, for a paired machine.
+	Task<IReadOnlyList<CopilotModel>> IRemoteLaunchHandler.ModelsAsync(CancellationToken cancel)
+	{
+		return m_host.ModelsAsync(cancel);
+	}
+
 	// Starts a session on one of this machine's repositories and offers it to the paired machine that asked.
 	// Pairing is the consent: a paired machine may already be offered any session, so no dialog is shown here.
-	async Task<PeerLaunchResult> IRemoteLaunchHandler.LaunchAsync(PairedPeer requester, string project_id, CancellationToken cancel)
+	async Task<PeerLaunchResult> IRemoteLaunchHandler.LaunchAsync(PairedPeer requester, string project_id, string? model, CancellationToken cancel)
 	{
 		// Only a repository the Copilot app here already has configured may be used.
 		var projects = await m_host.RepositoriesAsync(cancel).ConfigureAwait(false);
@@ -172,12 +203,26 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 
 		// The new session must connect to the bridge before it can be offered.
 		var prompt = $"This session was created by Copilot Satelite so {requester.DisplayName} can control it. Do nothing now; wait for tasks.";
-		var host_session_id = await m_host.SpawnAsync(new SpawnRequest(project.Id, SessionName($"{project.Name} for {requester.DisplayName}"), prompt), cancel).ConfigureAwait(false);
+		var host_session_id = await m_host.SpawnAsync(new SpawnRequest(project.Id, SessionName($"{project.Name} for {requester.DisplayName}"), prompt, model), cancel).ConfigureAwait(false);
 		var worker = await m_host.WaitForSessionAsync(host_session_id, SessionStartPatience, cancel).ConfigureAwait(false);
 
 		// Offer it to the machine that asked, named after the repository.
 		var share = Share(worker.Session, requester.DeviceId, project.Name);
 		return new PeerLaunchResult(share.ShareId, share.Label);
+	}
+
+	// Archives the session here that a paired machine controls through one of its bindings, when that machine ends it.
+	// Pairing is the consent here too, but only for the asking machine's own bindings.
+	async Task IRemoteLaunchHandler.ArchiveAsync(PairedPeer requester, string binding_id, CancellationToken cancel)
+	{
+		// The binding must be one the asking machine holds, with its worker session on this machine.
+		var record = m_grants.Find(binding_id);
+		if (record is null || record.PeerDeviceId != requester.DeviceId)
+			throw new ProtocolException("That machine does not control such a session here.");
+
+		var worker = m_host.HostSessionIdOf(record.Binding.Worker)
+			?? throw new ProtocolException($"The controlled session on {Environment.MachineName} is not connected, so it cannot be archived from here.");
+		await m_host.ArchiveAsync(worker, cancel).ConfigureAwait(false);
 	}
 
 	// A Copilot session name within the app's 40 character limit.
@@ -295,9 +340,8 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 	{
 		var serving = ServeLocalAsync(cancel);
 		var listening = ListenAsync(cancel);
-		var dialling = DialAsync(cancel);
-		var relaying = RelayAsync(cancel);
-		await Task.WhenAll(serving, listening, dialling, relaying).ConfigureAwait(false);
+		var reaching = ReachAsync(cancel);
+		await Task.WhenAll(serving, listening, reaching).ConfigureAwait(false);
 	}
 
 	// Accepts session connections forever. Each is served on its own task, because a session stays connected for
@@ -384,86 +428,115 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 		}
 	}
 
-	// Calls the paired machine and keeps calling. A machine that is switched off is the normal state of a
-	// laptop, so this waits for it rather than reporting it.
-	private async Task DialAsync(CancellationToken cancel)
+	// Reaches every paired machine, each on its own loops so a machine that is switched off, which is the normal state
+	// of a laptop, never delays another. The loops restart whenever the set of paired machines changes. A link already
+	// carried survives the restart, because only the attempt to reach is abandoned.
+	private async Task ReachAsync(CancellationToken cancel)
 	{
 		while (!cancel.IsCancellationRequested)
 		{
+			// Run the dial and relay loops for each machine paired now until the set changes.
 			var attempt = Renew(cancel);
 			try
 			{
-				await DialOnceAsync(attempt.Token).ConfigureAwait(false);
+				var loops = Paired().SelectMany(peer => new[] { DialPeerAsync(peer, attempt.Token, cancel), RelayPeerAsync(peer, attempt.Token, cancel) });
+				await Task.WhenAll(loops).ConfigureAwait(false);
+				await Task.Delay(Timeout.Infinite, attempt.Token).ConfigureAwait(false);
 			}
 			catch (Exception) when (!cancel.IsCancellationRequested)
 			{
-				// Either the machine turned out to be an impostor, or the set of paired machines changed and
-				// this round was abandoned so the new set is used. Both are resolved by starting again.
+				// The set of paired machines changed and this round was abandoned so the new set is used.
 			}
-
-			if (!cancel.IsCancellationRequested)
-				await Task.Delay(TimeSpan.FromSeconds(1), cancel).ConfigureAwait(false);
 		}
 	}
 
-	private async Task DialOnceAsync(CancellationToken cancel)
+	// Calls one paired machine directly and keeps calling while there is no direct link to it. A relayed link does not
+	// stop this, so two machines that meet through the relay move to a direct link when one becomes possible.
+	private async Task DialPeerAsync(PairedPeer peer, CancellationToken attempt, CancellationToken cancel)
 	{
-		// Only one machine is dialled, because only one link is carried. It is the lowest identifier rather
-		// than an arbitrary one so both machines make the same choice and do not sit waiting for each other.
-		// The others are not unreachable: any paired machine may still call this one and be answered.
-		var peer = Paired().OrderBy(p => p.DeviceId, StringComparer.Ordinal).FirstOrDefault();
-		if (peer is null || m_router.ConnectedDirectly)
-			return;
+		while (!attempt.IsCancellationRequested)
+		{
+			// Nothing to do while a direct link is already carried.
+			if (m_router.ConnectedDirectlyTo(peer.DeviceId))
+			{
+				await Task.Delay(TimeSpan.FromSeconds(1), attempt).ConfigureAwait(false);
+				continue;
+			}
 
-		// Reaching waits for a machine that is merely switched off, which is the normal state of a laptop, and
-		// gives up only if the machine that answers proves to hold a different key. A relayed link does not stop
-		// this, so two machines that meet through the relay move to a direct link when one becomes possible.
+			try
+			{
+				await DialOnceAsync(peer, attempt, cancel).ConfigureAwait(false);
+			}
+			catch (Exception) when (!attempt.IsCancellationRequested)
+			{
+				// The machine turned out to be an impostor, or its link failed. Both are resolved by starting again.
+			}
+
+			await Task.Delay(TimeSpan.FromSeconds(1), attempt).ConfigureAwait(false);
+		}
+	}
+
+	private async Task DialOnceAsync(PairedPeer peer, CancellationToken attempt, CancellationToken cancel)
+	{
+		// Reaching waits for a machine that is merely switched off, and gives up only if the machine that answers
+		// proves to hold a different key.
 		var reach = new PeerReach(m_network);
-		var transport = await reach.ConnectAsync(new PeerAddress(peer.DeviceId, peer.DisplayName, DialPort), cancel).ConfigureAwait(false);
+		var transport = await reach.ConnectAsync(new PeerAddress(peer.DeviceId, peer.DisplayName, DialPort), attempt).ConfigureAwait(false);
+		PeerLink link;
 		try
 		{
-			var link = await PeerLink.ConnectAsync(transport, m_identity.Certificate, m_trust, peer.DisplayName, cancel).ConfigureAwait(false);
-			await CarryAsync(link, ELinkRoute.Dialled, cancel).ConfigureAwait(false);
+			link = await PeerLink.ConnectAsync(transport, m_identity.Certificate, m_trust, peer.DisplayName, attempt).ConfigureAwait(false);
 		}
 		catch (Exception)
 		{
 			await transport.DisposeAsync().ConfigureAwait(false);
 			throw;
 		}
+
+		// The link lives for the service, not the attempt, so a change to the paired set does not drop it.
+		await Carried(CarryAsync(link, ELinkRoute.Dialled, cancel), attempt).ConfigureAwait(false);
 	}
 
-	// Meets the paired machine through the relay while there is a reason to. Machines on different networks cannot
+	// Waits for a carried link to end, or for 'attempt' to be abandoned while the link carries on. The link's own
+	// failure is observed either way.
+	private static async Task Carried(Task carrying, CancellationToken attempt)
+	{
+		// Observe a later failure, because the wait below may end first.
+		_ = carrying.ContinueWith(task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+		await carrying.WaitAsync(attempt).ConfigureAwait(false);
+	}
+
+	// Meets one paired machine through the relay while there is a reason to. Machines on different networks cannot
 	// reach each other's ports, so this is how they connect. It runs only on demand and only when a relay is
 	// configured, so an idle machine holds no connection to the relay. Direct links still win when both exist, see
 	// PeerRouter.Rank.
-	private async Task RelayAsync(CancellationToken cancel)
+	private async Task RelayPeerAsync(PairedPeer peer, CancellationToken attempt, CancellationToken cancel)
 	{
-		while (!cancel.IsCancellationRequested)
+		while (!attempt.IsCancellationRequested)
 		{
 			// Check about once a second for a reason to use the relay.
 			var relay = m_relay;
-			var peer = Paired().OrderBy(p => p.DeviceId, StringComparer.Ordinal).FirstOrDefault();
-			if (relay is null || peer is null || m_router.Connected || !RelayWanted())
+			if (relay is null || m_router.ConnectedTo(peer.DeviceId) || !RelayWanted(peer.DeviceId))
 			{
-				await Task.Delay(TimeSpan.FromSeconds(1), m_time, cancel).ConfigureAwait(false);
+				await Task.Delay(TimeSpan.FromSeconds(1), m_time, attempt).ConfigureAwait(false);
 				continue;
 			}
 
 			try
 			{
-				await RelayOnceAsync(relay, peer, cancel).ConfigureAwait(false);
+				await RelayOnceAsync(relay, peer, attempt, cancel).ConfigureAwait(false);
 			}
-			catch (RelayRefusedException) when (!cancel.IsCancellationRequested)
+			catch (RelayRefusedException) when (!attempt.IsCancellationRequested)
 			{
 				// A refused token will stay refused until someone enters a new one, which replaces the relay and ends
 				// this wait early. Retrying sooner would only add refused requests to the relay owner's bill.
-				await WaitForRelayChangeAsync(relay, RefusedBackoff, cancel).ConfigureAwait(false);
+				await WaitForRelayChangeAsync(relay, RefusedBackoff, attempt).ConfigureAwait(false);
 			}
-			catch (Exception) when (!cancel.IsCancellationRequested)
+			catch (Exception) when (!attempt.IsCancellationRequested)
 			{
 				// The relay may be unreachable, or the other machine did not arrive in time. Pause so a relay
 				// that is down is not hammered, then look again.
-				await Task.Delay(TimeSpan.FromSeconds(5), m_time, cancel).ConfigureAwait(false);
+				await Task.Delay(TimeSpan.FromSeconds(5), m_time, attempt).ConfigureAwait(false);
 			}
 		}
 	}
@@ -477,11 +550,11 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 			await Task.Delay(TimeSpan.FromSeconds(1), m_time, cancel).ConfigureAwait(false);
 	}
 
-	private async Task RelayOnceAsync(RelayEndpoint relay, PairedPeer peer, CancellationToken cancel)
+	private async Task RelayOnceAsync(RelayEndpoint relay, PairedPeer peer, CancellationToken attempt, CancellationToken cancel)
 	{
 		// Wait a bounded time for the other machine, so a change of plan, such as a direct link appearing, is noticed.
 		Stream pipe;
-		using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+		using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(attempt))
 		{
 			waiting.CancelAfter(TimeSpan.FromSeconds(60));
 			pipe = await RelayLink.ConnectAsync(relay, peer.RelayKey, waiting.Token).ConfigureAwait(false);
@@ -489,43 +562,45 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 
 		// Run the same pinned mutual TLS as a direct link, so the relay carries only ciphertext. The lower device id
 		// takes the client role so the two ends never both try to be the server.
+		PeerLink link;
 		try
 		{
 			var we_are_lower = string.CompareOrdinal(m_identity.DeviceId, peer.DeviceId) < 0;
-			var link = we_are_lower
-				? await PeerLink.ConnectAsync(pipe, m_identity.Certificate, m_trust, peer.DisplayName, cancel).ConfigureAwait(false)
-				: await PeerLink.AcceptAsync(pipe, m_identity.Certificate, m_trust, cancel).ConfigureAwait(false);
-
-			await CarryAsync(link, ELinkRoute.Relayed, cancel).ConfigureAwait(false);
+			link = we_are_lower
+				? await PeerLink.ConnectAsync(pipe, m_identity.Certificate, m_trust, peer.DisplayName, attempt).ConfigureAwait(false)
+				: await PeerLink.AcceptAsync(pipe, m_identity.Certificate, m_trust, attempt).ConfigureAwait(false);
 		}
 		catch (Exception)
 		{
 			await pipe.DisposeAsync().ConfigureAwait(false);
 			throw;
 		}
+
+		// The link lives for the service, not the attempt, so a change to the paired set does not drop it.
+		await Carried(CarryAsync(link, ELinkRoute.Relayed, cancel), attempt).ConfigureAwait(false);
 	}
 
-	// Whether there is a reason to meet the paired machine through the relay: something is offered to it, a
-	// connection through it is in use, or a request for it was made recently.
-	private bool RelayWanted()
+	// Whether there is a reason to meet one paired machine through the relay: something is offered to it, a
+	// connection with it is in use, or a request for it was made recently.
+	private bool RelayWanted(string device_id)
 	{
 		// Shares and active bindings need the link to deliver work; a recent request needs it to be answered.
-		if (m_grants.Shares.Count != 0 || m_grants.Bindings.Any(x => x.State == EBindingState.Active))
+		if (m_grants.Shares.Any(x => x.PeerDeviceId == device_id) || m_grants.Bindings.Any(x => x.State == EBindingState.Active && x.PeerDeviceId == device_id))
 			return true;
 
 		lock (m_lock)
 		{
-			return m_time.GetUtcNow() < m_wanted_until;
+			return m_wanted_until.TryGetValue(device_id, out var until) && m_time.GetUtcNow() < until;
 		}
 	}
 
-	// Notes that a request needs the paired machine, which brings the relay into use for a while.
-	private void Want()
+	// Notes that a request needs one paired machine, which brings the relay into use for it for a while.
+	private void Want(string device_id)
 	{
 		// Extend rather than replace, so the window always runs from the latest request.
 		lock (m_lock)
 		{
-			m_wanted_until = m_time.GetUtcNow() + WantedFor;
+			m_wanted_until[device_id] = m_time.GetUtcNow() + WantedFor;
 		}
 	}
 
@@ -571,12 +646,12 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 		}
 	}
 
-	// Abandons the round of dialling in progress so the next one sees the machines that are paired now.
+	// Abandons the round of reaching in progress so the next one sees the machines that are paired now.
 	private void Redial()
 	{
 		lock (m_lock)
 		{
-			m_dialling?.Cancel();
+			m_reaching?.Cancel();
 		}
 	}
 
@@ -584,9 +659,9 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 	{
 		lock (m_lock)
 		{
-			m_dialling?.Dispose();
-			m_dialling = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-			return m_dialling;
+			m_reaching?.Dispose();
+			m_reaching = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+			return m_reaching;
 		}
 	}
 
@@ -594,8 +669,8 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 	{
 		lock (m_lock)
 		{
-			m_dialling?.Dispose();
-			m_dialling = null;
+			m_reaching?.Dispose();
+			m_reaching = null;
 		}
 
 		m_host.Dispose();

@@ -180,15 +180,15 @@ export class SessionRuntime
 		// binding. A stale link is handled by the bridge's bounded acknowledgement wait during submission.
 		const status = await this.m_bridge.Request("status", {});
 		const binding = status.bindings?.find(candidate => candidate.binding_id === this.m_binding_id);
-		if (status.peer_connected !== true)
-			throw new Error("The paired machine is not connected.");
-
 		if (binding?.state !== "active")
 		{
 			// Retire an ended binding so the caller can restore the local session's agent and model.
 			this.Detach();
 			throw new Error("This session no longer controls the other session; its binding is no longer active.");
 		}
+
+		if (binding.peer_connected !== true)
+			throw new Error("The paired machine is not connected.");
 
 		const task = ValidateRemoteRequest(remote_request);
 

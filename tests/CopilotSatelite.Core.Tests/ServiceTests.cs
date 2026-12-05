@@ -169,7 +169,7 @@ public sealed class ServiceTests : IDisposable
 		var proxy = Make.Session();
 		var share = desktop.Grants.CreateShare(worker, "laptop", "Laptop session");
 		var binding = desktop.Grants.Bind(share.ShareId, proxy);
-		laptop.Grants.Adopt(binding, "peer-device", "Session");
+		laptop.Grants.Adopt(binding, "desktop", "Session");
 
 		var sent = Make.Envelope(source: proxy, target: worker, binding_id: binding.BindingId, sequence: 0);
 		desktop.Store.Enqueue(sent, "outbound");
@@ -206,7 +206,7 @@ public sealed class ServiceTests : IDisposable
 
 		var bind_frame = await proxy_client.RequestAsync(
 			EControlKind.Bind,
-			new BindRequest(offer.ShareId, proxy),
+			new BindRequest(offer.ShareId, offer.PeerDeviceId, proxy),
 			m_cancel.Token);
 		var binding = Control.Read<BindResult>(bind_frame).Binding;
 

@@ -21,7 +21,9 @@ public enum EControlKind
 	Delivery,
 	Connect,
 	Repositories,
+	Models,
 	Spawn,
+	Archive,
 	Result,
 	Failure,
 }
@@ -39,14 +41,19 @@ public sealed record ControlFrame
 public sealed record ShareRequest(SessionRef Worker, string PeerDeviceId, string Label);
 public sealed record ShareResult(string ShareId);
 public sealed record UnshareRequest(string ShareId);
-// The live offers of the connected paired machine, with the name that machine was paired under. The name comes from the
-// local pairing record rather than from the offers, so the other machine cannot choose how it is presented here.
-public sealed record OffersResult(string PeerName, IReadOnlyList<PeerOffer> Offers);
-public sealed record BindRequest(string ShareId, SessionRef Proxy);
+// One live offer from one paired machine. PeerName is the name that machine was paired under. It comes from the local
+// pairing record rather than from the offer, so the other machine cannot choose how it is presented here.
+public sealed record MachineOffer(string ShareId, string Label, string PeerDeviceId, string PeerName);
+
+// The live offers of every connected paired machine.
+public sealed record OffersResult(IReadOnlyList<MachineOffer> Offers);
+
+// Binds to an offer. The offer's machine is named because a share identifier is only meaningful to the machine that made it.
+public sealed record BindRequest(string ShareId, string PeerDeviceId, SessionRef Proxy);
 public sealed record BindResult(Binding Binding);
 
 // Asks a connected local session to bind itself to an offer selected by the user in the tray.
-public sealed record ConnectNotice(string ShareId, string Label, string PeerName);
+public sealed record ConnectNotice(string ShareId, string Label, string PeerDeviceId, string PeerName);
 
 // A repository or folder configured in the Copilot app on one machine. Id is the app's project identifier, which
 // is what a new session on that machine is created from. Repository is the GitHub owner/name, when there is one.
@@ -56,13 +63,23 @@ public sealed record CopilotProject(string Id, string Name, string? Repository);
 public sealed record RepositoriesRequest;
 public sealed record RepositoriesResult(IReadOnlyList<CopilotProject> Projects);
 
+// A model that the Copilot app on one machine can run. Id is what a new session is created with.
+public sealed record CopilotModel(string Id, string Name);
+
+// Asks a connected local session to list the models available in its Copilot app, the preferred default first.
+public sealed record ModelsRequest;
+public sealed record ModelsResult(IReadOnlyList<CopilotModel> Models);
+
 // Asks a connected local session to create a new Copilot session. A ProjectId creates a session on that repository's
-// current checkout; no ProjectId creates a chat with no repository. The prompt starts the new session's runtime,
-// which is what loads its extensions and connects it to this bridge.
-public sealed record SpawnRequest(string? ProjectId, string Name, string Prompt);
+// current checkout; no ProjectId creates a chat with no repository. A null Model uses Copilot's default model. The prompt
+// starts the new session's runtime, which is what loads its extensions and connects it to this bridge.
+public sealed record SpawnRequest(string? ProjectId, string Name, string Prompt, string? Model = null);
 
 // The Copilot app's identifier for the created session. It is the HostSessionId the session reports when it connects.
 public sealed record SpawnResult(string HostSessionId);
+
+// Asks a connected local session to archive another Copilot session, named by its Copilot app identifier.
+public sealed record ArchiveRequest(string HostSessionId);
 
 // A session submits the envelope it wants sent. The bridge assigns the sequence, because a session that chose
 // its own could overwrite a neighbour's place in the stream.
@@ -77,9 +94,13 @@ public sealed record SubmitRequest(EEnvelopeKind Kind, string BindingId, Session
 public sealed record SubmitResult(string MessageId, long Sequence);
 
 // Reported per binding so a session can say which conversation is impaired rather than only that "something"
-// is wrong. Unresolved counts messages awaiting a human decision about an unknown outcome.
-public sealed record BindingStatus(string BindingId, EBindingState State, string? Reason, int Pending, int Unresolved);
-public sealed record StatusResult(bool PeerConnected, string? PeerDeviceId, IReadOnlyList<BindingStatus> Bindings);
+// is wrong. Unresolved counts messages awaiting a human decision about an unknown outcome. PeerConnected reports
+// whether the binding's own machine is connected now.
+public sealed record BindingStatus(string BindingId, EBindingState State, string? Reason, int Pending, int Unresolved, string PeerDeviceId, bool PeerConnected);
+
+// A paired machine that is connected now, under the name it was paired with.
+public sealed record MachineStatus(string DeviceId, string Name);
+public sealed record StatusResult(IReadOnlyList<MachineStatus> Machines, IReadOnlyList<BindingStatus> Bindings);
 
 public sealed record AbandonRequest(string MessageId, string Reason);
 public sealed record ResubmitRequest(string MessageId, JsonElement Payload, string Reason);
@@ -107,7 +128,7 @@ public static class Control
 	// The version of the local pipe between a session and its bridge. It is separate from Protocol.Version because the
 	// two sides ship separately: a change to the machine-to-machine protocol must not break sessions whose control
 	// frames have not changed. Bumped only for a control-frame change, together with Version in extension/bridge-client.mjs.
-	public const int Version = 5;
+	public const int Version = 6;
 
 	// A submit request can carry the same image payload as its resulting envelope, so the local and peer
 	// boundaries share one explicit maximum.

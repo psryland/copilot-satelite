@@ -42,18 +42,29 @@ public sealed record PeerProjectsRequest;
 public sealed record PeerProjectsResult(IReadOnlyList<CopilotProject> Projects);
 
 // Asks the other machine to create a Copilot session on one of its repositories and to let the asking machine
-// control it. The result is the offer for that session, which the asking machine binds to like any other offer.
-public sealed record PeerLaunchRequest(string ProjectId);
+// control it. A null Model uses Copilot's default there. The result is the offer for that session, which the asking
+// machine binds to like any other offer.
+public sealed record PeerLaunchRequest(string ProjectId, string? Model = null);
 public sealed record PeerLaunchResult(string ShareId, string Label);
+
+// Asks the other machine which models its Copilot app can run.
+public sealed record PeerModelsRequest;
+public sealed record PeerModelsResult(IReadOnlyList<CopilotModel> Models);
+
+// Asks the other machine to archive the Copilot session that the asking machine controls through one binding.
+public sealed record PeerArchiveRequest(string BindingId);
 
 // The repositories configured in the Copilot app on one paired machine.
 public sealed record PeerProjects(PairedPeer Peer, IReadOnlyList<CopilotProject> Projects);
 
-// What a machine does when a paired machine asks it to list its repositories or to start a session.
+// What a machine does when a paired machine asks it to list its repositories or models, to start a session, or to
+// archive a session it controls.
 public interface IRemoteLaunchHandler
 {
 	Task<IReadOnlyList<CopilotProject>> ProjectsAsync(CancellationToken cancel);
-	Task<PeerLaunchResult> LaunchAsync(PairedPeer requester, string project_id, CancellationToken cancel);
+	Task<IReadOnlyList<CopilotModel>> ModelsAsync(CancellationToken cancel);
+	Task<PeerLaunchResult> LaunchAsync(PairedPeer requester, string project_id, string? model, CancellationToken cancel);
+	Task ArchiveAsync(PairedPeer requester, string binding_id, CancellationToken cancel);
 }
 public sealed record PeerAcknowledged(string Id);
 public sealed record PeerFailure(string Reason);
@@ -67,7 +78,9 @@ public enum EPeerFrameKind
 	Bind,
 	Revoke,
 	Projects,
+	Models,
 	Launch,
+	Archive,
 	Result,
 	Failure,
 }
@@ -222,7 +235,7 @@ public sealed class PeerLink : IDisposable
 	// supplies the caller identity; no device identifier from the request is trusted.
 	public async Task<TResult> RequestAsync<TRequest, TResult>(EPeerFrameKind kind, TRequest request, CancellationToken cancel)
 	{
-		if (kind is not EPeerFrameKind.Offers and not EPeerFrameKind.Bind and not EPeerFrameKind.Revoke and not EPeerFrameKind.Projects and not EPeerFrameKind.Launch)
+		if (kind is not EPeerFrameKind.Offers and not EPeerFrameKind.Bind and not EPeerFrameKind.Revoke and not EPeerFrameKind.Projects 		and not EPeerFrameKind.Launch and not EPeerFrameKind.Models and not EPeerFrameKind.Archive)
 			throw new ArgumentOutOfRangeException(nameof(kind), kind, "Only peer request kinds can await a result.");
 
 		var correlation_id = Ids.New();
@@ -349,14 +362,18 @@ public sealed class PeerSession(Store store, GrantBook grants, IRemoteLaunchHand
 	private readonly IRemoteLaunchHandler? m_launcher = launcher;
 
 	// Built from the inbox, because a watermark must describe what was durably stored rather than what was
-	// merely seen: anything not written would otherwise never be re-sent after a crash.
-	public ResumeRequest DescribeResume(string device_id, IEnumerable<string> binding_ids)
+	// merely seen: anything not written would otherwise never be re-sent after a crash. Only the bindings with
+	// 'peer_device_id' are described, so one paired machine never learns about another machine's bindings.
+	public ResumeRequest DescribeResume(string device_id, string peer_device_id)
 	{
+		// Every known binding with this peer declares a watermark, including a revoked one, so the peer does not re-send
+		// work for it and trip the authorization that would end the connection.
+		var bindings = m_grants.Bindings.Where(x => x.PeerDeviceId == peer_device_id).ToList();
 		var watermarks = new Dictionary<string, long>();
-		foreach (var binding_id in binding_ids)
-			watermarks[binding_id] = m_store.HighestContiguous(binding_id, "inbound");
+		foreach (var binding in bindings)
+			watermarks[binding.Binding.BindingId] = m_store.HighestContiguous(binding.Binding.BindingId, "inbound");
 
-		var revocations = m_grants.Bindings
+		var revocations = bindings
 			.Where(x => x.State != EBindingState.Active)
 			.ToDictionary(x => x.Binding.BindingId, x => x.Reason ?? x.State.ToString());
 		return new ResumeRequest { Version = Protocol.Version, DeviceId = device_id, Watermarks = watermarks, Revocations = revocations };
@@ -430,6 +447,12 @@ public sealed class PeerSession(Store store, GrantBook grants, IRemoteLaunchHand
 						var message = frame.Payload.Deserialize<Envelope>(PeerLink.Json)
 							?? throw new ProtocolException("An envelope frame carried no envelope.");
 						Protocol.Validate(message);
+
+						// A binding belongs to one paired machine, so another paired machine cannot send work through it.
+						var owner = m_grants.Find(message.BindingId);
+						if (owner is not null && owner.PeerDeviceId != link.Peer.DeviceId)
+							throw new ProtocolException("That binding belongs to a different machine.");
+
 						await accept(message, cancel).ConfigureAwait(false);
 						await link.RespondAsync(frame.CorrelationId, new PeerAcknowledged(message.MessageId), cancel).ConfigureAwait(false);
 					}
@@ -506,6 +529,31 @@ public sealed class PeerSession(Store store, GrantBook grants, IRemoteLaunchHand
 					}, cancel);
 					break;
 				}
+				case EPeerFrameKind.Models:
+				{
+					// Answered off the read pump, because reading the list waits on a local session.
+					_ = AnswerAsync(link, frame, async () =>
+					{
+						// Only the request's shape is checked; the requester is the authenticated peer.
+						_ = frame.Payload.Deserialize<PeerModelsRequest>(PeerLink.Json)
+							?? throw new ProtocolException("A models frame carried no request.");
+						return new PeerModelsResult(await Launcher().ModelsAsync(cancel).ConfigureAwait(false));
+					}, cancel);
+					break;
+				}
+				case EPeerFrameKind.Archive:
+				{
+					// Answered off the read pump, because archiving waits on a local session.
+					_ = AnswerAsync(link, frame, async () =>
+					{
+						// The launcher checks that the binding is one this peer holds.
+						var request = frame.Payload.Deserialize<PeerArchiveRequest>(PeerLink.Json)
+							?? throw new ProtocolException("An archive frame carried no request.");
+						await Launcher().ArchiveAsync(link.Peer, request.BindingId, cancel).ConfigureAwait(false);
+						return new PeerAcknowledged(request.BindingId);
+					}, cancel);
+					break;
+				}
 				case EPeerFrameKind.Launch:
 				{
 					// Answered off the read pump, because starting a session takes up to a minute and the pump must keep
@@ -518,7 +566,7 @@ public sealed class PeerSession(Store store, GrantBook grants, IRemoteLaunchHand
 						if (string.IsNullOrWhiteSpace(request.ProjectId))
 							throw new ProtocolException("A launch request must name a repository.");
 
-						return await Launcher().LaunchAsync(link.Peer, request.ProjectId, cancel).ConfigureAwait(false);
+						return await Launcher().LaunchAsync(link.Peer, request.ProjectId, request.Model, cancel).ConfigureAwait(false);
 					}, cancel);
 					break;
 				}

@@ -2,9 +2,9 @@ import { joinSession } from "@github/copilot-sdk/extension";
 import { randomUUID } from "node:crypto";
 import { userInfo } from "node:os";
 import { Identify } from "./identity.mjs";
-import { ListRepositories, SpawnSession } from "./launch.mjs";
+import { ArchiveSession, ListModels, ListRepositories, SpawnSession } from "./launch.mjs";
 import { BridgeLink } from "./link.mjs";
-import { PeerDeviceId } from "./peer-status.mjs";
+import { ChooseMachine } from "./peer-status.mjs";
 import { SessionRuntime } from "./runtime.mjs";
 import { ControllingName, ControlMode, RemoteModel, RemoteModelProvider, RemoteProviderName, RemoteProxyAgent } from "./remote-provider.mjs";
 import { Tools } from "./tools.mjs";
@@ -47,9 +47,10 @@ const remote_provider = new RemoteModelProvider(async remote_request =>
 });
 await remote_provider.Start();
 
-// Makes this session control one live offer on the machine called peer_name, after either its user or the tray has selected it.
-async function ConnectToOffer(offer, peer_name, confirm)
+// Makes this session control one live offer, after either its user or the tray has selected it. The offer names the machine it is on.
+async function ConnectToOffer(offer, confirm)
 {
+	const peer_name = offer.peer_name;
 	if (runtime.Role === "worker")
 		throw new Error("This session is controlled from another machine, so it cannot also control a session.");
 
@@ -58,7 +59,7 @@ async function ConnectToOffer(offer, peer_name, confirm)
 		const status = await bridge.Request("status", {});
 		const binding = status.bindings.find(candidate => candidate.binding_id === runtime.BindingId);
 		if (binding?.state === "active")
-			throw new Error("This session already controls a session on the other machine.");
+			throw new Error("This session already controls a session on another machine.");
 
 		runtime.Detach();
 		await control_mode.Restore();
@@ -77,6 +78,7 @@ async function ConnectToOffer(offer, peer_name, confirm)
 	{
 		const result = await bridge.Request("bind", {
 			share_id: offer.share_id,
+			peer_device_id: offer.peer_device_id,
 			proxy: identity.session,
 		});
 		runtime.Attach(result.binding.binding_id, result.binding.worker, "proxy");
@@ -155,24 +157,25 @@ const tools = Tools.map(tool => ({
 					return Refuse("This session controls a session on another machine, so it cannot also be controlled.");
 
 				const status = await bridge.Request("status", {});
-				const peer_device_id = PeerDeviceId(status);
-				if (!peer_device_id)
-					return Refuse("This machine is not connected to its paired machine yet, so no other machine can be allowed control.");
+				const choice = ChooseMachine(status, args.machine);
+				if (!choice.machine)
+					return Refuse(choice.reason);
 
 				// Allowing control is what lets another machine send work here, so it is the human's decision and not
 				// something the model can arrange on its own.
-				const accepted = await session.ui.confirm(`Let the paired machine control this session as "${args.label}"? A Copilot session there will be able to send this session tasks, and its questions can be answered from either machine.`);
+				const machine = choice.machine;
+				const accepted = await session.ui.confirm(`Let ${machine.name} control this session as "${args.label}"? A Copilot session there will be able to send this session tasks, and its questions can be answered from either machine.`);
 				if (!accepted)
 					return { resultType: "rejected", textResultForLlm: "Allowing control was declined." };
 
 				const share = await bridge.Request("share", {
-					worker: identity.session, peer_device_id, label: args.label,
+					worker: identity.session, peer_device_id: machine.device_id, label: args.label,
 				});
 
 				// Being controllable from another machine is what makes this session the worker, and it cannot later
 				// also control one.
 				runtime.AdoptRole("worker");
-				return { resultType: "success", textResultForLlm: `Allowed. A session on the other machine can take control with share_id ${share.share_id}.` };
+				return { resultType: "success", textResultForLlm: `Allowed. A session on ${machine.name} can take control with share_id ${share.share_id}.` };
 			}
 			case "satelite_controllable":
 			{
@@ -183,8 +186,8 @@ const tools = Tools.map(tool => ({
 				return {
 					resultType: "success",
 					textResultForLlm: result.offers.length === 0
-						? `${result.peer_name} is not currently allowing this machine to control any sessions.`
-						: JSON.stringify({ machine: result.peer_name, sessions: result.offers }),
+						? "No paired machine is currently allowing this machine to control any sessions."
+						: JSON.stringify({ sessions: result.offers.map(offer => ({ share_id: offer.share_id, label: offer.label, machine: offer.peer_name })) }),
 				};
 			}
 			case "satelite_take_control":
@@ -199,10 +202,10 @@ const tools = Tools.map(tool => ({
 				if (!offer)
 					return Refuse("That session can no longer be controlled from this machine.");
 
-				if (!await ConnectToOffer(offer, result.peer_name, true))
+				if (!await ConnectToOffer(offer, true))
 					return { resultType: "rejected", textResultForLlm: "Taking control was declined." };
 
-				return { resultType: "success", textResultForLlm: `This session now controls "${offer.label}" on ${result.peer_name}.` };
+				return { resultType: "success", textResultForLlm: `This session now controls "${offer.label}" on ${offer.peer_name}.` };
 			}
 			case "satelite_send":
 			{
@@ -253,14 +256,16 @@ link.OnAttach(async client =>
 	client.OnDelivery((message_id, message) => void runtime.Schedule(() => runtime.Deliver(message_id, message)).catch(() => {}));
 	client.OnConnect(offer => runtime.Schedule(async () =>
 	{
-		await ConnectToOffer(offer, offer.peer_name, false);
+		await ConnectToOffer(offer, false);
 		await session.log(`Satelite: this session now controls "${offer.label}" on ${offer.peer_name}.`);
 	}));
 
 	// The bridge asks a connected session to start new sessions on its behalf, because only a session can run the app's tools.
 	// These do not touch this session's own work, so they are not queued behind it.
 	client.OnRepositories(() => ListRepositories(session));
+	client.OnModels(() => ListModels(session, RemoteProviderName));
 	client.OnSpawn(request => SpawnSession(session, request));
+	client.OnArchive(id => ArchiveSession(session, id));
 
 	if (runtime === undefined)
 	{

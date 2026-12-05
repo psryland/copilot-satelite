@@ -17,7 +17,7 @@ internal sealed class TrayShell : IDisposable
 	private readonly System.Windows.Forms.Timer m_offer_timer;
 	private readonly HashSet<string> m_seen_offers = [];
 	private List<PairedPeer> m_peers;
-	private List<AvailableOffer> m_offers = [];
+	private List<MachineOffer> m_offers = [];
 	private bool m_adding;
 	private bool m_refreshing_offers;
 
@@ -149,7 +149,7 @@ internal sealed class TrayShell : IDisposable
 				.Where(own_share_ids.Contains)
 				.ToHashSet(),
 			Controlling = [.. active.Where(binding => !own_share_ids.Contains(binding.Binding.ShareId))],
-			Offers = [.. m_offers.Select(offer => offer.Offer)],
+			Offers = [.. m_offers],
 			Adding = m_adding,
 		};
 	}
@@ -233,29 +233,21 @@ internal sealed class TrayShell : IDisposable
 		m_refreshing_offers = true;
 		try
 		{
-			var presence = m_bridge.Presence();
-			var peer = m_peers.SingleOrDefault(candidate =>
-				presence.GetValueOrDefault(candidate.DeviceId) == EPeerPresence.Connected);
-			if (peer is null)
-			{
-				m_offers = [];
-				RebuildIfClosed();
-
-				return;
-			}
-
+			// Every connected machine is asked; a machine that is not connected has nothing to offer.
 			var offers = await m_bridge.OffersAsync(m_running.Token);
-			m_offers = [.. offers.Offers.Select(offer => new AvailableOffer(offer, peer))];
+			m_offers = [.. offers.Offers];
 
-			var new_offers = m_offers.Where(offer => m_seen_offers.Add(offer.Offer.ShareId)).ToArray();
+			// Announce only offers not seen before, naming the machine when they all come from one.
+			var new_offers = m_offers.Where(offer => m_seen_offers.Add(offer.ShareId)).ToArray();
 			if (notify && new_offers.Length != 0)
 			{
+				var machine = new_offers.Select(o => o.PeerDeviceId).Distinct(StringComparer.Ordinal).Count() == 1 ? new_offers[0].PeerName : "other machines";
 				m_icon.BalloonTipTitle = new_offers.Length == 1
-					? $"You can control a session on {peer.DisplayName}"
-					: $"You can control {new_offers.Length} sessions on {peer.DisplayName}";
+					? $"You can control a session on {machine}"
+					: $"You can control {new_offers.Length} sessions on {machine}";
 				m_icon.BalloonTipText = new_offers.Length == 1
-					? $"\u201c{new_offers[0].Offer.Label}\u201d on {peer.DisplayName} can be controlled from here. Click to take control."
-					: $"{peer.DisplayName} lets you control some of its sessions. Click to choose one.";
+					? $"\u201c{new_offers[0].Label}\u201d on {machine} can be controlled from here. Click to take control."
+					: $"Some sessions on {machine} can be controlled from here. Click to choose one.";
 				m_icon.ShowBalloonTip(7000);
 			}
 
@@ -307,14 +299,10 @@ internal sealed class TrayShell : IDisposable
 		{
 			using var timeout = CancellationTokenSource.CreateLinkedTokenSource(m_running.Token);
 			timeout.CancelAfter(TimeSpan.FromSeconds(15));
-			await m_bridge.ConnectAsync(
-				connection.proxy,
-				connection.offer.Offer,
-				connection.offer.Peer.DisplayName,
-				timeout.Token);
-			m_offers.RemoveAll(offer => offer.Offer.ShareId == connection.offer.Offer.ShareId);
-			m_icon.BalloonTipTitle = $"Controlling a session on {connection.offer.Peer.DisplayName}";
-			m_icon.BalloonTipText = $"The selected Copilot session now controls \u201c{connection.offer.Offer.Label}\u201d on {connection.offer.Peer.DisplayName}.";
+			await m_bridge.ConnectAsync(connection.proxy, connection.offer, timeout.Token);
+			m_offers.RemoveAll(offer => offer.ShareId == connection.offer.ShareId);
+			m_icon.BalloonTipTitle = $"Controlling a session on {connection.offer.PeerName}";
+			m_icon.BalloonTipText = $"The selected Copilot session now controls \u201c{connection.offer.Label}\u201d on {connection.offer.PeerName}.";
 			m_icon.ShowBalloonTip(5000);
 			await RefreshOffersAsync(notify: false);
 		}
@@ -345,7 +333,10 @@ internal sealed class TrayShell : IDisposable
 	private void StartRemoteSession()
 	{
 		// The form reports progress and failures itself, so only success is announced here.
-		using var window = new LaunchForm(m_bridge.RemoteProjectsAsync, (peer, project, progress, cancel) => m_bridge.LaunchRemoteAsync(peer, project, progress, cancel));
+		// Connected machines are listed first, so the first choice is one that can answer at once.
+		var presence = m_bridge.Presence();
+		var machines = m_peers.OrderByDescending(p => presence.GetValueOrDefault(p.DeviceId) == EPeerPresence.Connected).ThenBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
+		using var window = new LaunchForm(machines, m_bridge.RemoteProjectsAsync, m_bridge.RemoteModelsAsync, m_bridge.LaunchRemoteAsync);
 		window.ShowDialog();
 		if (window.Started is { } started)
 		{
@@ -409,6 +400,42 @@ internal sealed class TrayShell : IDisposable
 				MessageBox.Show(
 					$"Control was stopped on this PC, but the other machine could not be notified immediately.\n\n{error.Message}",
 					"Copilot Satelite",
+					MessageBoxButtons.OK,
+					MessageBoxIcon.Warning);
+			}
+		}
+
+		Rebuild();
+	}
+
+	// Ends a session this PC controls: it is archived on the other machine, control stops, and the controlling session
+	// here is archived too. It is confirmed because Satelite cannot undo it.
+	private async void EndSession(string binding_id, string description)
+	{
+		var answer = MessageBox.Show(
+			$"End \u201c{description}\u201d?\n\nThe session on the other PC is archived, control stops, and the controlling session on this PC is archived too. Archived sessions can be restored in the Copilot app.",
+			"End session",
+			MessageBoxButtons.YesNo,
+			MessageBoxIcon.Warning,
+			MessageBoxDefaultButton.Button2);
+
+		if (answer == DialogResult.Yes)
+		{
+			// Archiving is quick, so a minute is ample even through the relay.
+			try
+			{
+				using var timeout = CancellationTokenSource.CreateLinkedTokenSource(m_running.Token);
+				timeout.CancelAfter(TimeSpan.FromSeconds(60));
+				await m_bridge.EndRemoteSessionAsync(binding_id, timeout.Token);
+			}
+			catch (OperationCanceledException) when (m_running.IsCancellationRequested)
+			{
+			}
+			catch (Exception error)
+			{
+				MessageBox.Show(
+					$"The session could not be ended.\n\n{error.Message}",
+					"End session",
 					MessageBoxButtons.OK,
 					MessageBoxIcon.Warning);
 			}
@@ -535,7 +562,8 @@ internal sealed class TrayShell : IDisposable
 					{
 						var binding_id = item.BindingId;
 						var text = item.Text;
-						entry.Click += (_, _) => StopControlling(binding_id, text);
+						entry.DropDownItems.Add("Stop controlling", null, (_, _) => StopControlling(binding_id, text));
+						entry.DropDownItems.Add("End session (archive it on both PCs)", null, (_, _) => EndSession(binding_id, text));
 					}
 
 					menu.Items.Add(entry);

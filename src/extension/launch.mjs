@@ -51,12 +51,12 @@ export function ParseSessionId(text)
 // needs no repository. Either way the session is independent of the one creating it, and starts in interactive mode.
 export function CreateSessionArguments(request)
 {
-	// Fields common to both kinds of session.
+	// Fields common to both kinds of session. Without a model, the new session uses the Copilot app's default.
 	const common = {
 		name: request.name,
 		coordinate_with_creator: false,
 		detached: true,
-		kickoff: { prompt: request.prompt, mode: "interactive" },
+		kickoff: { prompt: request.prompt, mode: "interactive", ...(request.model ? { model: request.model } : {}) },
 	};
 
 	// A code session uses the repository's own checkout rather than a new worktree.
@@ -83,4 +83,30 @@ export async function ListRepositories(session)
 export async function SpawnSession(session, request)
 {
 	return ParseSessionId(await Execute(session, "create_session", CreateSessionArguments(request)));
+}
+
+// The models a person can choose for a new session, from a session's model list. Models disabled by policy cannot run,
+// and Satelite's own forwarding model only makes sense in a session that controls another machine.
+export function SelectableModels(list, excluded_provider)
+{
+	// Keep the list's order, which puts the preferred default first.
+	return (list ?? [])
+		.filter(model => typeof model?.id === "string" && model.id.length !== 0)
+		.filter(model => model.policy?.state === undefined || model.policy.state === "enabled")
+		.filter(model => !model.id.startsWith(`${excluded_provider}/`))
+		.map(model => ({ id: model.id, name: typeof model.name === "string" && model.name.length !== 0 ? model.name : model.id }));
+}
+
+// The models available to new sessions on this machine, as seen by 'session'.
+export async function ListModels(session, excluded_provider)
+{
+	// Ask through the session so the list reflects its own account and providers.
+	const result = await session.rpc.model.list({});
+	return SelectableModels(result?.list, excluded_provider);
+}
+
+// Archives the session with host session identifier 'id'. The Copilot app only allows this for sessions the calling session created.
+export async function ArchiveSession(session, id)
+{
+	await Execute(session, "archive_session", { id });
 }

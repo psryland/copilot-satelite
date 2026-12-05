@@ -363,7 +363,7 @@ public sealed class LocalEndpointTests : IDisposable
 
 		// Writing until it fails is what makes the pipe known to be gone; until then the bridge has no way to
 		// tell and disposing would not be the interesting case.
-		var frame = Control.Frame(EControlKind.Status, Ids.New(), new StatusResult(false, null, []));
+		var frame = Control.Frame(EControlKind.Status, Ids.New(), new StatusResult([], []));
 		await Assert.ThrowsAnyAsync<Exception>(async () =>
 		{
 			for (var i = 0; i != 50; ++i)
@@ -397,7 +397,7 @@ public sealed class LocalEndpointTests : IDisposable
 
 		// The frame is sent before the peer returns to its read loop. A pipe with no buffer would deadlock here,
 		// so this also covers the buffering rule rather than only the round trip.
-		var sent = Control.Frame(EControlKind.Status, Ids.New(), new StatusResult(false, null, []));
+		var sent = Control.Frame(EControlKind.Status, Ids.New(), new StatusResult([], []));
 		await writer.WriteLineAsync(Control.Serialize(sent));
 
 		var received = await connection.ReceiveAsync(m_cancel.Token).WaitAsync(TimeSpan.FromSeconds(10), m_cancel.Token);

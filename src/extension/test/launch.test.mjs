@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CreateSessionArguments, ParseRepositories, ParseSessionId, ResultText } from "../launch.mjs";
+import { CreateSessionArguments, ParseRepositories, ParseSessionId, ResultText, SelectableModels } from "../launch.mjs";
+
+test("selectable models keep the list's order and drop disabled and forwarding models", () =>
+{
+	const list = [
+		{ id: "m1", name: "Model One" },
+		{ id: "m2", name: "Model Two", policy: { state: "disabled" } },
+		{ id: "satelite/remote", name: "Satelite Remote Session" },
+		{ id: "m3", policy: { state: "enabled" } },
+		{ name: "no id" },
+	];
+	assert.deepEqual(SelectableModels(list, "satelite"), [{ id: "m1", name: "Model One" }, { id: "m3", name: "m3" }]);
+});
 
 test("a tool result's text is read from either shape, and a failed tool throws its reason", () =>
 {
@@ -34,6 +46,10 @@ test("a request with a repository makes a branch session, and one without makes 
 	assert.equal(code.workspace_type, "branch");
 	assert.equal(code.session_kind, undefined);
 	assert.deepEqual(code.kickoff, { prompt: "Go", mode: "interactive" });
+
+	// A chosen model starts the new session on that model.
+	const chosen = CreateSessionArguments({ project_id: null, name: "Work", prompt: "Go", model: "m1" });
+	assert.deepEqual(chosen.kickoff, { prompt: "Go", mode: "interactive", model: "m1" });
 
 	const chat = CreateSessionArguments({ project_id: null, name: "Work", prompt: "Go" });
 	assert.equal(chat.session_kind, "chat");

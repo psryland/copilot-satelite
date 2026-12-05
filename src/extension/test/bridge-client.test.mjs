@@ -250,22 +250,31 @@ test("a refused tray connect request returns its reason", async () =>
 	assert.deepEqual(response.payload, { reason: "already connected" });
 });
 
-test("repository and spawn requests are answered by their handlers", async () =>
+test("repository, model, spawn and archive requests are answered by their handlers", async () =>
 {
-	// Both handlers answer.
+	// Every handler answers.
 	const socket = FakeSocket();
 	const client = new BridgeClient(socket);
 	const projects = [{ id: "p1", name: "Physics", repository: null }];
+	const models = [{ id: "m1", name: "Model One" }];
+	const archived = [];
 	client.OnRepositories(async () => projects);
+	client.OnModels(async () => models);
 	client.OnSpawn(async request => `host-${request.name}`);
+	client.OnArchive(async id => { archived.push(id); });
 
 	socket.Answer({ version: 1, kind: "repositories", correlation_id: "r".repeat(32), payload: {} });
+	socket.Answer({ version: 1, kind: "models", correlation_id: "m".repeat(32), payload: {} });
 	socket.Answer({ version: 1, kind: "spawn", correlation_id: "s".repeat(32), payload: { project_id: "p1", name: "Work", prompt: "Go" } });
+	socket.Answer({ version: 1, kind: "archive", correlation_id: "a".repeat(32), payload: { host_session_id: "host-1" } });
 	await Settle();
 	await Settle();
 
 	assert.deepEqual(Sent(socket, 0), { version: Version, kind: "result", correlation_id: "r".repeat(32), payload: { projects } });
-	assert.deepEqual(Sent(socket, 1), { version: Version, kind: "result", correlation_id: "s".repeat(32), payload: { host_session_id: "host-Work" } });
+	assert.deepEqual(Sent(socket, 1), { version: Version, kind: "result", correlation_id: "m".repeat(32), payload: { models } });
+	assert.deepEqual(Sent(socket, 2), { version: Version, kind: "result", correlation_id: "s".repeat(32), payload: { host_session_id: "host-Work" } });
+	assert.deepEqual(Sent(socket, 3), { version: Version, kind: "result", correlation_id: "a".repeat(32), payload: { id: "host-1" } });
+	assert.deepEqual(archived, ["host-1"]);
 });
 
 test("a spawn request without a handler is refused", async () =>

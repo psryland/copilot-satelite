@@ -10,12 +10,26 @@ namespace CopilotSatelite.Core.Tests;
 internal sealed class FakePeer : IPeerChannel
 {
 	public List<Envelope> Sent { get; } = [];
-	public List<(string ShareId, SessionRef Proxy)> BindRequests { get; } = [];
+	public List<(string ShareId, string PeerDeviceId, SessionRef Proxy)> BindRequests { get; } = [];
 	public IReadOnlyList<PeerOffer> Offers { get; set; } = [];
 	public Binding? BindingToReturn { get; set; }
 	public bool Connected { get; set; } = true;
 	public string? DeviceId { get; set; } = "peer-device";
 	public Exception? Fault { get; set; }
+
+	public IReadOnlyList<MachineStatus> Machines
+	{
+		get
+		{
+			// The single test peer is listed only while it is connected.
+			return Connected && DeviceId is not null ? [new MachineStatus(DeviceId, "Laptop")] : [];
+		}
+	}
+
+	public bool ConnectedTo(string device_id)
+	{
+		return Connected && device_id == DeviceId;
+	}
 
 	public Task SendAsync(Envelope message, CancellationToken cancel)
 	{
@@ -28,12 +42,14 @@ internal sealed class FakePeer : IPeerChannel
 
 	public Task<OffersResult> OffersAsync(CancellationToken cancel)
 	{
-		return Task.FromResult(new OffersResult("Laptop", Offers));
+		// Every offer comes from the single test peer.
+		var offers = Offers.Select(offer => new MachineOffer(offer.ShareId, offer.Label, DeviceId ?? "", "Laptop")).ToList();
+		return Task.FromResult(new OffersResult(offers));
 	}
 
-	public Task<Binding> BindAsync(string share_id, SessionRef proxy, CancellationToken cancel)
+	public Task<Binding> BindAsync(string share_id, string peer_device_id, SessionRef proxy, CancellationToken cancel)
 	{
-		BindRequests.Add((share_id, proxy));
+		BindRequests.Add((share_id, peer_device_id, proxy));
 		return Task.FromResult(BindingToReturn ?? throw new ProtocolException("There is no peer offer in this test."));
 	}
 
@@ -172,25 +188,24 @@ public sealed class HostTests : IAsyncLifetime
 
 		Assert.Equal(EControlKind.Result, frame.Kind);
 		var result = Control.Read<OffersResult>(frame);
-		Assert.Equal([offer], result.Offers);
-		Assert.Equal("Laptop", result.PeerName);
+		Assert.Equal([new MachineOffer(offer.ShareId, offer.Label, "peer-device", "Laptop")], result.Offers);
 	}
 
 	[Fact]
 	public async Task The_tray_can_ask_a_connected_session_to_bind_an_offer()
 	{
 		var proxy = Make.Session();
-		var offer = new PeerOffer(Ids.New(), "Physics sandbox");
+		var offer = new MachineOffer(Ids.New(), "Physics sandbox", "peer-device", "DEV-PC");
 
 		using var client = await JoinAsync(proxy);
 		while (!m_host.Sessions.Any(session => session.Session == proxy))
 			await Task.Delay(10, m_cancel.Token);
 
-		var connecting = m_host.ConnectAsync(proxy, offer, "DEV-PC", m_cancel.Token);
+		var connecting = m_host.ConnectAsync(proxy, offer, m_cancel.Token);
 		var request = await client.ReadAsync(m_cancel.Token);
 
 		Assert.Equal(EControlKind.Connect, request.Kind);
-		Assert.Equal(new ConnectNotice(offer.ShareId, offer.Label, "DEV-PC"), Control.Read<ConnectNotice>(request));
+		Assert.Equal(new ConnectNotice(offer.ShareId, offer.Label, "peer-device", "DEV-PC"), Control.Read<ConnectNotice>(request));
 
 		await client.SendAsync(
 			EControlKind.Result,
@@ -308,11 +323,11 @@ public sealed class HostTests : IAsyncLifetime
 		m_peer.BindingToReturn = binding;
 
 		using var client = await JoinAsync(proxy);
-		var frame = await client.RequestAsync(EControlKind.Bind, new BindRequest(share_id, proxy), m_cancel.Token);
+		var frame = await client.RequestAsync(EControlKind.Bind, new BindRequest(share_id, "peer-device", proxy), m_cancel.Token);
 
 		Assert.Equal(EControlKind.Result, frame.Kind);
 		Assert.Equal(binding, Control.Read<BindResult>(frame).Binding);
-		Assert.Equal([(share_id, proxy)], m_peer.BindRequests);
+		Assert.Equal([(share_id, "peer-device", proxy)], m_peer.BindRequests);
 	}
 
 	[Fact]
@@ -324,7 +339,7 @@ public sealed class HostTests : IAsyncLifetime
 		m_peer.BindingToReturn = new Binding(Ids.New(), share_id, proxy, Make.Session());
 
 		using var client = await JoinAsync(proxy);
-		var frame = await client.RequestAsync(EControlKind.Bind, new BindRequest(share_id, neighbour), m_cancel.Token);
+		var frame = await client.RequestAsync(EControlKind.Bind, new BindRequest(share_id, "peer-device", neighbour), m_cancel.Token);
 
 		Assert.Equal(EControlKind.Failure, frame.Kind);
 		Assert.Empty(m_peer.BindRequests);
@@ -630,7 +645,7 @@ public sealed class HostTests : IAsyncLifetime
 		var frame = await client.RequestAsync(EControlKind.Status, new object(), m_cancel.Token);
 
 		var status = Control.Read<StatusResult>(frame);
-		Assert.False(status.PeerConnected);
+		Assert.Empty(status.Machines);
 
 		var reported = Assert.Single(status.Bindings);
 		Assert.Equal(binding.BindingId, reported.BindingId);

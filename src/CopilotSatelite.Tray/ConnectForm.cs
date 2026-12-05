@@ -9,9 +9,9 @@ internal sealed class ConnectForm : Form
 	private readonly ComboBox m_sessions;
 
 	// What the user agreed to control, or null if the dialog was cancelled.
-	public (AvailableOffer offer, SessionRef proxy)? Connection { get; private set; }
+	public (MachineOffer offer, SessionRef proxy)? Connection { get; private set; }
 
-	public ConnectForm(IReadOnlyList<AvailableOffer> offers, IReadOnlyList<ConnectedSession> sessions)
+	public ConnectForm(IReadOnlyList<MachineOffer> offers, IReadOnlyList<ConnectedSession> sessions)
 	{
 		// Both lists are sorted by name so the dialog reads the same way each time it opens.
 		DialogVisuals.Configure(this, "Control a session on another machine", new Size(520, 390));
@@ -22,8 +22,8 @@ internal sealed class ConnectForm : Form
 		DialogVisuals.StyleField(m_sessions);
 
 		foreach (var offer in offers
-			.OrderBy(offer => offer.Offer.Label, StringComparer.OrdinalIgnoreCase)
-			.ThenBy(offer => offer.Peer.DisplayName, StringComparer.OrdinalIgnoreCase))
+			.OrderBy(offer => offer.Label, StringComparer.OrdinalIgnoreCase)
+			.ThenBy(offer => offer.PeerName, StringComparer.OrdinalIgnoreCase))
 			m_offers.Items.Add(new OfferChoice(offer));
 
 		foreach (var session in sessions
@@ -79,17 +79,14 @@ internal sealed class ConnectForm : Form
 	}
 
 	// Shows the human names while preserving the opaque share identifier carried by the offer.
-	private sealed class OfferChoice(AvailableOffer available)
+	private sealed class OfferChoice(MachineOffer available)
 	{
-		public AvailableOffer Available { get; } = available;
+		public MachineOffer Available { get; } = available;
 
 		public override string ToString()
 		{
 			// The label is the session's own title, so the machine it runs on is added here.
-			return $"{Available.Offer.Label} — on {Available.Peer.DisplayName}";
+			return $"{Available.Label} — on {Available.PeerName}";
 		}
 	}
 }
-
-// Associates an offer with the authenticated peer currently advertising it.
-internal sealed record AvailableOffer(PeerOffer Offer, PairedPeer Peer);

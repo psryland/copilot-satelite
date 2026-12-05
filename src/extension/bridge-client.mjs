@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 // The control version this client speaks. It must equal Control.Version in CopilotSatelite.Core/Control.cs, not the
 // machine-to-machine Protocol.Version. A bridge on a different version refuses the frame rather than guessing at its
 // meaning, so a mismatch is reported instead of half-working.
-export const Version = 5;
+export const Version = 6;
 
 export function NewId()
 {
@@ -36,6 +36,8 @@ export class BridgeClient
 		this.m_on_connect = null;
 		this.m_on_repositories = null;
 		this.m_on_spawn = null;
+		this.m_on_models = null;
+		this.m_on_archive = null;
 		this.m_on_closed = null;
 		this.m_closed = false;
 
@@ -92,6 +94,18 @@ export class BridgeClient
 	OnSpawn(handler)
 	{
 		this.m_on_spawn = handler;
+	}
+
+	// Lists the models this machine's Copilot app can run, for a paired machine choosing one for a new session.
+	OnModels(handler)
+	{
+		this.m_on_models = handler;
+	}
+
+	// Archives a session on this machine, given its host session identifier.
+	OnArchive(handler)
+	{
+		this.m_on_archive = handler;
 	}
 
 	// The token to present on the next connection, or null if the bridge never issued one. A session without
@@ -182,6 +196,20 @@ export class BridgeClient
 			case "spawn":
 			{
 				void this.Answer(frame, this.m_on_spawn, "start sessions", async handler => ({ host_session_id: await handler(frame.payload) }));
+				return;
+			}
+			case "models":
+			{
+				void this.Answer(frame, this.m_on_models, "list models", async handler => ({ models: await handler() }));
+				return;
+			}
+			case "archive":
+			{
+				void this.Answer(frame, this.m_on_archive, "archive sessions", async handler =>
+				{
+					await handler(frame.payload.host_session_id);
+					return { id: frame.payload.host_session_id };
+				});
 				return;
 			}
 			case "result":

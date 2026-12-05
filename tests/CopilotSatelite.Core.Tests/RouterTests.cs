@@ -32,7 +32,7 @@ public sealed class RouterTests : IDisposable
 		var binding = desktop.Bind(share.ShareId, m_proxy);
 
 		var laptop = new GrantBook();
-		laptop.Adopt(binding, "peer-device", "Session");
+		laptop.Adopt(binding, "desktop", "Session");
 
 		return (desktop, laptop, binding.BindingId);
 	}
@@ -117,7 +117,7 @@ public sealed class RouterTests : IDisposable
 
 		var desktop_serving = desktop.ServeAsync(desktop_link, ELinkRoute.Answered, (_, _) => Task.CompletedTask, m_cancel.Token);
 		var laptop_serving = laptop.ServeAsync(laptop_link, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
-		await WaitUntilAsync(() => desktop.Connected && laptop.Connected);
+		await WaitUntilAsync(() => desktop.ConnectedTo("laptop") && laptop.ConnectedTo("desktop"));
 		return (desktop_store, laptop_store, desktop, laptop, desktop_serving, laptop_serving);
 	}
 
@@ -146,27 +146,27 @@ public sealed class RouterTests : IDisposable
 		Assert.True(relayed > unpreferred);
 	}
 
-	// A request made before any link exists asks for one and is served once it arrives, rather than failing.
+	// A request to a machine without a link asks for one and is served once it arrives, rather than failing.
 	[Fact]
 	public async Task A_request_without_a_link_asks_for_one_and_waits_for_it()
 	{
 		using var desktop_store = NewStore();
 		using var laptop_store = NewStore();
-		using var desktop = new PeerRouter(desktop_store, new GrantBook(), "desktop");
+		using var desktop = new PeerRouter(desktop_store, new GrantBook(), "desktop", launcher: new FakeLauncher());
 		using var laptop = new PeerRouter(laptop_store, new GrantBook(), "laptop");
-		var wanted = 0;
-		laptop.LinkWanted += () => Interlocked.Increment(ref wanted);
+		var wanted = new List<string>();
+		laptop.LinkWanted += device => wanted.Add(device);
 
-		var offering = laptop.OffersAsync(m_cancel.Token);
-		Assert.Equal(1, wanted);
-		Assert.False(offering.IsCompleted);
+		var listing = laptop.ProjectsAsync("desktop", m_cancel.Token);
+		Assert.Equal(["desktop"], wanted);
+		Assert.False(listing.IsCompleted);
 
 		var (desktop_link, laptop_link) = await ConnectedPair();
 		var desktop_serving = desktop.ServeAsync(desktop_link, ELinkRoute.Relayed, (_, _) => Task.CompletedTask, m_cancel.Token);
 		var laptop_serving = laptop.ServeAsync(laptop_link, ELinkRoute.Relayed, (_, _) => Task.CompletedTask, m_cancel.Token);
 
-		Assert.Empty((await offering).Offers);
-		Assert.False(laptop.ConnectedDirectly);
+		Assert.Equal("p1", Assert.Single((await listing).Projects).Id);
+		Assert.False(laptop.ConnectedDirectlyTo("desktop"));
 
 		desktop.Drop("laptop");
 		laptop.Drop("desktop");
@@ -180,31 +180,53 @@ public sealed class RouterTests : IDisposable
 		using var store = NewStore();
 		using var router = new PeerRouter(store, new GrantBook(), "laptop", link_patience: TimeSpan.FromMilliseconds(100));
 
-		await Assert.ThrowsAsync<ProtocolException>(() => router.OffersAsync(m_cancel.Token));
+		await Assert.ThrowsAsync<ProtocolException>(() => router.ProjectsAsync("desktop", m_cancel.Token));
+	}
+
+	// Offers are only asked of machines connected now, so with none connected there are none, without waiting.
+	[Fact]
+	public async Task Offers_with_no_connected_machine_are_empty()
+	{
+		using var store = NewStore();
+		using var router = new PeerRouter(store, new GrantBook(), "laptop");
+
+		Assert.Empty((await router.OffersAsync(m_cancel.Token)).Offers);
 	}
 
 	// Stands in for the bridge that starts Copilot sessions on the machine asked to launch one.
 	private sealed class FakeLauncher : IRemoteLaunchHandler
 	{
-		public List<(string DeviceId, string ProjectId)> Launches { get; } = [];
+		public List<(string DeviceId, string ProjectId, string? Model)> Launches { get; } = [];
+		public List<(string DeviceId, string BindingId)> Archives { get; } = [];
 
 		public Task<IReadOnlyList<CopilotProject>> ProjectsAsync(CancellationToken cancel)
 		{
 			return Task.FromResult<IReadOnlyList<CopilotProject>>([new CopilotProject("p1", "Physics", null)]);
 		}
 
-		public Task<PeerLaunchResult> LaunchAsync(PairedPeer requester, string project_id, CancellationToken cancel)
+		public Task<IReadOnlyList<CopilotModel>> ModelsAsync(CancellationToken cancel)
+		{
+			return Task.FromResult<IReadOnlyList<CopilotModel>>([new CopilotModel("m1", "Model One")]);
+		}
+
+		public Task<PeerLaunchResult> LaunchAsync(PairedPeer requester, string project_id, string? model, CancellationToken cancel)
 		{
 			// An unknown repository is refused, the way the real bridge refuses one Copilot does not have.
 			if (project_id != "p1")
 				throw new ProtocolException("That repository is not configured in Copilot.");
 
-			Launches.Add((requester.DeviceId, project_id));
+			Launches.Add((requester.DeviceId, project_id, model));
 			return Task.FromResult(new PeerLaunchResult("share-1", "Physics"));
+		}
+
+		public Task ArchiveAsync(PairedPeer requester, string binding_id, CancellationToken cancel)
+		{
+			Archives.Add((requester.DeviceId, binding_id));
+			return Task.CompletedTask;
 		}
 	}
 
-	// The laptop lists the desktop's repositories and asks it to start a session, and the desktop sees who asked.
+	// The laptop lists the desktop's repositories and models and asks it to start a session, and the desktop sees who asked.
 	[Fact]
 	public async Task A_machine_can_list_the_peer_repositories_and_ask_it_to_launch_a_session()
 	{
@@ -219,17 +241,42 @@ public sealed class RouterTests : IDisposable
 		var laptop_serving = laptop.ServeAsync(laptop_link, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
 
 		// The laptop lists and launches; the desktop has no launcher to answer the reverse.
-		var projects = await laptop.ProjectsAsync(m_cancel.Token);
+		var projects = await laptop.ProjectsAsync("desktop", m_cancel.Token);
 		Assert.Equal("desktop", projects.Peer.DeviceId);
 		Assert.Equal("p1", Assert.Single(projects.Projects).Id);
+		Assert.Equal("m1", Assert.Single(await laptop.ModelsAsync("desktop", m_cancel.Token)).Id);
 
-		var launched = await laptop.LaunchAsync(projects.Peer, "p1", m_cancel.Token);
+		var launched = await laptop.LaunchAsync("desktop", "p1", "m1", m_cancel.Token);
 		Assert.Equal(new PeerLaunchResult("share-1", "Physics"), launched);
-		Assert.Equal([("laptop", "p1")], launcher.Launches);
+		Assert.Equal([("laptop", "p1", (string?)"m1")], launcher.Launches);
 
-		var refused = await Assert.ThrowsAsync<ProtocolException>(() => laptop.LaunchAsync(projects.Peer, "p2", m_cancel.Token));
+		var refused = await Assert.ThrowsAsync<ProtocolException>(() => laptop.LaunchAsync("desktop", "p2", null, m_cancel.Token));
 		Assert.Equal("That repository is not configured in Copilot.", refused.Message);
-		await Assert.ThrowsAsync<ProtocolException>(() => desktop.ProjectsAsync(m_cancel.Token));
+		await Assert.ThrowsAsync<ProtocolException>(() => desktop.ProjectsAsync("laptop", m_cancel.Token));
+
+		desktop.Drop("laptop");
+		laptop.Drop("desktop");
+		await Task.WhenAll(desktop_serving, laptop_serving);
+	}
+
+	// Archiving goes to the machine that owns the binding, which learns who asked.
+	[Fact]
+	public async Task Archiving_asks_the_binding_owner_and_names_the_requester()
+	{
+		// The laptop controls a session on the desktop through one binding.
+		var launcher = new FakeLauncher();
+		var (desktop_grants, laptop_grants, binding_id) = SharedBinding();
+		using var desktop_store = NewStore();
+		using var laptop_store = NewStore();
+		using var desktop = new PeerRouter(desktop_store, desktop_grants, "desktop", launcher: launcher);
+		using var laptop = new PeerRouter(laptop_store, laptop_grants, "laptop");
+		var (desktop_link, laptop_link) = await ConnectedPair();
+		var desktop_serving = desktop.ServeAsync(desktop_link, ELinkRoute.Answered, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var laptop_serving = laptop.ServeAsync(laptop_link, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
+
+		await laptop.ArchiveAsync(binding_id, m_cancel.Token);
+		Assert.Equal([("laptop", binding_id)], launcher.Archives);
+		await Assert.ThrowsAsync<ProtocolException>(() => laptop.ArchiveAsync(Ids.New(), m_cancel.Token));
 
 		desktop.Drop("laptop");
 		laptop.Drop("desktop");
@@ -248,8 +295,8 @@ public sealed class RouterTests : IDisposable
 		using var _ = relayed_far;
 		var relayed_serving = router.ServeAsync(relayed, ELinkRoute.Relayed, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await AnswerResumeAsync(relayed_far, binding_id);
-		await WaitUntilAsync(() => router.Connected);
-		Assert.False(router.ConnectedDirectly);
+		await WaitUntilAsync(() => router.ConnectedTo("laptop"));
+		Assert.False(router.ConnectedDirectlyTo("laptop"));
 
 		var (direct, direct_far) = await ConnectedPair();
 		using var __ = direct_far;
@@ -257,7 +304,7 @@ public sealed class RouterTests : IDisposable
 		await AnswerResumeAsync(direct_far, binding_id);
 
 		await relayed_serving;
-		Assert.True(router.ConnectedDirectly);
+		Assert.True(router.ConnectedDirectlyTo("laptop"));
 
 		direct_far.Dispose();
 		await direct_serving;
@@ -270,8 +317,8 @@ public sealed class RouterTests : IDisposable
 		var (grants, _, binding_id) = SharedBinding();
 		using var router = new PeerRouter(store, grants, "desktop");
 
-		Assert.False(router.Connected);
-		Assert.Null(router.DeviceId);
+		Assert.False(router.ConnectedTo("laptop"));
+		Assert.Empty(router.Machines);
 		await Assert.ThrowsAsync<InvalidOperationException>(() => router.SendAsync(Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id), m_cancel.Token));
 	}
 
@@ -286,14 +333,14 @@ public sealed class RouterTests : IDisposable
 		using var _ = far;
 		var serving = router.ServeAsync(link, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await AnswerResumeAsync(far, binding_id);
-		await WaitUntilAsync(() => router.Connected);
+		await WaitUntilAsync(() => router.ConnectedTo("laptop"));
 
 		// Reading without acknowledging recreates the one-sided stale connection observed in the live test.
 		var work = Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id, sequence: 0);
 		var sending = router.SendAsync(work, m_cancel.Token);
 		Assert.Equal(work.MessageId, (await far.ReceiveAsync(m_cancel.Token))!.MessageId);
 		await Assert.ThrowsAsync<TimeoutException>(() => sending);
-		await WaitUntilAsync(() => !router.Connected);
+		await WaitUntilAsync(() => !router.ConnectedTo("laptop"));
 		await serving;
 	}
 
@@ -313,7 +360,7 @@ public sealed class RouterTests : IDisposable
 		// Receiving without acknowledging must bound replay just as it bounds a live send.
 		Assert.Equal(work.MessageId, (await far.ReceiveAsync(m_cancel.Token))!.MessageId);
 		await Assert.ThrowsAsync<TimeoutException>(() => serving);
-		Assert.False(router.Connected);
+		Assert.False(router.ConnectedTo("laptop"));
 		Assert.Equal(EDeliveryState.AdmissionUnknown, Assert.Single(store.Unresolved(binding_id)).Delivery);
 	}
 
@@ -336,7 +383,7 @@ public sealed class RouterTests : IDisposable
 		Assert.Equal(offered.ShareId, visible.ShareId);
 		Assert.Equal("Physics sandbox", visible.Label);
 
-		var binding = await laptop.BindAsync(offered.ShareId, m_proxy, m_cancel.Token);
+		var binding = await laptop.BindAsync(offered.ShareId, "desktop", m_proxy, m_cancel.Token);
 		Assert.Equal(m_proxy, binding.Proxy);
 		Assert.Equal(m_worker, binding.Worker);
 		Assert.Equal(binding, desktop_grants.Find(binding.BindingId)!.Binding);
@@ -375,7 +422,7 @@ public sealed class RouterTests : IDisposable
 		var (desktop_link, laptop_link) = await ConnectedPair();
 		var desktop_serving = desktop.ServeAsync(desktop_link, ELinkRoute.Answered, (_, _) => Task.CompletedTask, m_cancel.Token);
 		var laptop_serving = laptop.ServeAsync(laptop_link, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
-		await WaitUntilAsync(() => desktop.Connected && laptop.Connected);
+		await WaitUntilAsync(() => desktop.ConnectedTo("laptop") && laptop.ConnectedTo("desktop"));
 
 		var record = laptop_grants.Find(binding.BindingId)!;
 		Assert.Equal(EBindingState.Revoked, record.State);
@@ -401,7 +448,7 @@ public sealed class RouterTests : IDisposable
 		using var __ = laptop;
 
 		var error = await Assert.ThrowsAsync<ProtocolException>(
-			() => laptop.BindAsync(offered.ShareId, m_proxy, m_cancel.Token));
+			() => laptop.BindAsync(offered.ShareId, "desktop", m_proxy, m_cancel.Token));
 		Assert.Contains("different machine", error.Message);
 		Assert.Empty(desktop_grants.Bindings);
 		Assert.Empty(laptop_grants.Bindings);
@@ -442,7 +489,10 @@ public sealed class RouterTests : IDisposable
 	public async Task Work_arriving_from_the_peer_is_handed_to_the_bridge_rather_than_the_store()
 	{
 		using var store = NewStore();
-		var (_, grants, binding_id) = SharedBinding();
+		// The receiving book records the laptop as the machine that introduced the binding.
+		var (desktop_grants, _, binding_id) = SharedBinding();
+		var grants = new GrantBook();
+		grants.Adopt(desktop_grants.Find(binding_id)!.Binding, "laptop", "Session");
 		using var router = new PeerRouter(store, grants, "desktop");
 
 		var accepted = new List<Envelope>();
@@ -477,7 +527,7 @@ public sealed class RouterTests : IDisposable
 		using var _ = kept_far;
 		var keeping = router.ServeAsync(kept, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await AnswerResumeAsync(kept_far, binding_id);
-		await WaitUntilAsync(() => router.Connected);
+		await WaitUntilAsync(() => router.ConnectedTo("laptop"));
 
 		var (loser, loser_far) = await ConnectedPair();
 		using var __ = loser_far;
@@ -486,7 +536,7 @@ public sealed class RouterTests : IDisposable
 		await losing;
 
 		// The kept link is still the one the bridge sends on.
-		Assert.True(router.Connected);
+		Assert.True(router.ConnectedTo("laptop"));
 		var work = Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id, sequence: 0);
 		var sending = router.SendAsync(work, m_cancel.Token);
 		Assert.Equal(work.MessageId, (await ReceiveAndAcknowledgeAsync(kept_far)).MessageId);
@@ -509,7 +559,7 @@ public sealed class RouterTests : IDisposable
 		using var _ = first_far;
 		var first_serving = router.ServeAsync(first, ELinkRoute.Answered, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await AnswerResumeAsync(first_far, binding_id);
-		await WaitUntilAsync(() => router.Connected);
+		await WaitUntilAsync(() => router.ConnectedTo("laptop"));
 
 		var (second, second_far) = await ConnectedPair();
 		using var __ = second_far;
@@ -518,7 +568,7 @@ public sealed class RouterTests : IDisposable
 
 		// The displaced link's own loop ends quietly rather than reporting the disposal as a fault.
 		await first_serving;
-		Assert.True(router.Connected);
+		Assert.True(router.ConnectedTo("laptop"));
 
 		var work = Make.Envelope(source: m_proxy, target: m_worker, binding_id: binding_id, sequence: 0);
 		var sending = router.SendAsync(work, m_cancel.Token);
@@ -541,14 +591,14 @@ public sealed class RouterTests : IDisposable
 		var (link, far) = await ConnectedPair();
 		var serving = router.ServeAsync(link, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
 		await AnswerResumeAsync(far, binding_id);
-		await WaitUntilAsync(() => router.Connected);
-		Assert.Equal("laptop", router.DeviceId);
+		await WaitUntilAsync(() => router.ConnectedTo("laptop"));
+		Assert.Equal("laptop", Assert.Single(router.Machines).DeviceId);
 
 		far.Dispose();
 		await serving;
 
-		Assert.False(router.Connected);
-		Assert.Null(router.DeviceId);
+		Assert.False(router.ConnectedTo("laptop"));
+		Assert.Empty(router.Machines);
 	}
 
 	public void Dispose()

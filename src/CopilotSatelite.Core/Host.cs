@@ -12,14 +12,17 @@ public static class Direction
 }
 
 // Where a session's work goes once the bridge has recorded it. The host is deliberately ignorant of how the
-// peer is reached so the same routing can be exercised without a network.
+// paired machines are reached so the same routing can be exercised without a network.
 public interface IPeerChannel
 {
-	bool Connected { get; }
-	string? DeviceId { get; }
+	// The paired machines connected now.
+	IReadOnlyList<MachineStatus> Machines { get; }
+	bool ConnectedTo(string device_id);
+
+	// Sends one message to the machine that owns its binding.
 	Task SendAsync(Envelope message, CancellationToken cancel);
 	Task<OffersResult> OffersAsync(CancellationToken cancel);
-	Task<Binding> BindAsync(string share_id, SessionRef proxy, CancellationToken cancel);
+	Task<Binding> BindAsync(string share_id, string peer_device_id, SessionRef proxy, CancellationToken cancel);
 	Task RevokeAsync(string binding_id, string reason, CancellationToken cancel);
 }
 
@@ -99,6 +102,7 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 	private readonly GrantBook m_grants = grants;
 	private readonly IPeerChannel m_peer = peer;
 	private readonly ConcurrentDictionary<SessionRef, SessionChannel> m_sessions = new();
+	private readonly ConcurrentDictionary<string, SessionRef> m_creators = new();
 	private long m_connect_count;
 
 	public Store Store => m_store;
@@ -118,37 +122,66 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 	// Raised when a session connects or disconnects, so the tray can offer what is actually there.
 	public event Action? SessionsChanged;
 
-	// Reads the offers currently advertised by the connected peer.
+	// Reads the offers currently advertised by every connected paired machine.
 	public Task<OffersResult> OffersAsync(CancellationToken cancel)
 	{
 		return m_peer.OffersAsync(cancel);
 	}
 
 	// Asks one connected local session to perform the bind selected in the tray.
-	public async Task ConnectAsync(SessionRef proxy, PeerOffer offer, string peer_name, CancellationToken cancel)
+	public async Task ConnectAsync(SessionRef proxy, MachineOffer offer, CancellationToken cancel)
 	{
 		if (!m_sessions.TryGetValue(proxy, out var channel))
 			throw new ProtocolException("The selected Copilot session is no longer connected.");
 
-		_ = await AskAsync<ConnectNotice, AcknowledgedResult>(channel, EControlKind.Connect, new ConnectNotice(offer.ShareId, offer.Label, peer_name), cancel).ConfigureAwait(false);
+		var notice = new ConnectNotice(offer.ShareId, offer.Label, offer.PeerDeviceId, offer.PeerName);
+		_ = await AskAsync<ConnectNotice, AcknowledgedResult>(channel, EControlKind.Connect, notice, cancel).ConfigureAwait(false);
 	}
 
 	// Lists the repositories configured in the Copilot app on this machine, read through a connected session.
 	public async Task<IReadOnlyList<CopilotProject>> RepositoriesAsync(CancellationToken cancel)
 	{
-		var result = await AskToolAsync<RepositoriesRequest, RepositoriesResult>(EControlKind.Repositories, new RepositoriesRequest(), "list its repositories", cancel).ConfigureAwait(false);
+		var result = await AskToolAsync<RepositoriesRequest, RepositoriesResult>(Spawner(null), EControlKind.Repositories, new RepositoriesRequest(), "list its repositories", cancel).ConfigureAwait(false);
 		return result.Projects;
+	}
+
+	// Lists the models the Copilot app on this machine can run, read through a connected session.
+	public async Task<IReadOnlyList<CopilotModel>> ModelsAsync(CancellationToken cancel)
+	{
+		var result = await AskToolAsync<ModelsRequest, ModelsResult>(Spawner(null), EControlKind.Models, new ModelsRequest(), "list its models", cancel).ConfigureAwait(false);
+		return result.Models;
+	}
+
+	// Returns the Copilot app identifier of a connected session, or null when that session is not connected or did not report one.
+	public string? HostSessionIdOf(SessionRef session)
+	{
+		return m_sessions.TryGetValue(session, out var channel) ? channel.HostSessionId : null;
 	}
 
 	// Creates a new Copilot session through a connected session, and returns the Copilot app's identifier for it.
 	// The new session connects to this bridge on its own once its runtime has started; see WaitForSessionAsync.
 	public async Task<string> SpawnAsync(SpawnRequest request, CancellationToken cancel)
 	{
-		var result = await AskToolAsync<SpawnRequest, SpawnResult>(EControlKind.Spawn, request, "start a session", cancel).ConfigureAwait(false);
+		var spawner = Spawner(null);
+		var result = await AskToolAsync<SpawnRequest, SpawnResult>(spawner, EControlKind.Spawn, request, "start a session", cancel).ConfigureAwait(false);
 		if (string.IsNullOrWhiteSpace(result.HostSessionId))
 			throw new ProtocolException("Copilot did not report the identifier of the session it created.");
 
+		// Copilot may only let the creating session archive the new one, so remember which session that was.
+		m_creators[result.HostSessionId] = spawner.Session;
 		return result.HostSessionId;
+	}
+
+	// Archives the Copilot session with the given Copilot app identifier, through a connected session.
+	public async Task ArchiveAsync(string host_session_id, CancellationToken cancel)
+	{
+		// Prefer the session that created it, because Copilot may refuse any other. A session cannot archive itself.
+		var archiver = m_creators.TryGetValue(host_session_id, out var creator) && m_sessions.TryGetValue(creator, out var channel) && channel.HostSessionId != host_session_id
+			? channel
+			: Spawner(host_session_id);
+
+		_ = await AskToolAsync<ArchiveRequest, AcknowledgedResult>(archiver, EControlKind.Archive, new ArchiveRequest(host_session_id), "archive a session", cancel).ConfigureAwait(false);
+		m_creators.TryRemove(host_session_id, out _);
 	}
 
 	// Waits until the session with the given Copilot app identifier is connected, and returns it.
@@ -179,23 +212,23 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 	}
 
 	// The session that runs Copilot app tools for the bridge. Any connected session can, and the most recently
-	// connected one is the most likely to still be open.
-	private SessionChannel Spawner()
+	// connected one is the most likely to still be open. 'excluding' names a session that must not be chosen.
+	private SessionChannel Spawner(string? excluding)
 	{
-		return m_sessions.Values.MaxBy(channel => channel.ConnectOrder)
-			?? throw new ProtocolException($"No Copilot session on {Environment.MachineName} is connected to Satelite. Open any Copilot session there, then try again.");
+		return m_sessions.Values.Where(channel => excluding is null || channel.HostSessionId != excluding).MaxBy(channel => channel.ConnectOrder)
+			?? throw new ProtocolException($"No other Copilot session on {Environment.MachineName} is connected to Satelite. Open any Copilot session there, then try again.");
 	}
 
-	// Asks the spawner session to run one of the Copilot app's tools, failing with a reason if it does not answer
-	// within ToolPatience. 'action' completes the sentence "Copilot on this machine did not ... in time".
-	private async Task<TResult> AskToolAsync<TRequest, TResult>(EControlKind kind, TRequest request, string action, CancellationToken cancel)
+	// Asks 'channel' to run one of the Copilot app's tools, failing with a reason if it does not answer within
+	// ToolPatience. 'action' completes the sentence "Copilot on this machine did not ... in time".
+	private async Task<TResult> AskToolAsync<TRequest, TResult>(SessionChannel channel, EControlKind kind, TRequest request, string action, CancellationToken cancel)
 	{
 		// Bound the wait separately from the caller's cancellation, so only the timeout is reported as one.
 		using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancel);
 		patience.CancelAfter(ToolPatience);
 		try
 		{
-			return await AskAsync<TRequest, TResult>(Spawner(), kind, request, patience.Token).ConfigureAwait(false);
+			return await AskAsync<TRequest, TResult>(channel, kind, request, patience.Token).ConfigureAwait(false);
 		}
 		catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
 		{
@@ -307,7 +340,7 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 				{
 					var request = Control.Read<BindRequest>(frame);
 					RequireOwnSession(channel, request.Proxy);
-					var binding = await m_peer.BindAsync(request.ShareId, request.Proxy, cancel).ConfigureAwait(false);
+					var binding = await m_peer.BindAsync(request.ShareId, request.PeerDeviceId, request.Proxy, cancel).ConfigureAwait(false);
 					await RespondAsync(channel, frame, new BindResult(binding), cancel).ConfigureAwait(false);
 					break;
 				}
@@ -354,7 +387,9 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 				case EControlKind.Delivery:
 				case EControlKind.Connect:
 				case EControlKind.Repositories:
+				case EControlKind.Models:
 				case EControlKind.Spawn:
+				case EControlKind.Archive:
 				{
 					throw new ProtocolException($"A session cannot send a {frame.Kind} frame; it is sent by the bridge.");
 				}
@@ -428,9 +463,10 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 
 		var row = m_store.Append(message, Direction.Outbound);
 		var sent = Protocol.Deserialize(row.Frame);
-		if (!m_peer.Connected)
+		var owner = m_grants.Find(message.BindingId)?.PeerDeviceId;
+		if (owner is null || !m_peer.ConnectedTo(owner))
 		{
-			m_store.TransportResult(row.MessageId, ETransportState.Queued, "The peer is not connected; the message is held until it is.");
+			m_store.TransportResult(row.MessageId, ETransportState.Queued, "The paired machine is not connected; the message is held until it is.");
 			return new SubmitResult(row.MessageId, row.Sequence);
 		}
 
@@ -514,10 +550,12 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 				x.State,
 				x.Reason,
 				m_store.Pending(x.Binding.BindingId, Direction.Outbound).Count,
-				m_store.Unresolved(x.Binding.BindingId).Count))
+				m_store.Unresolved(x.Binding.BindingId).Count,
+				x.PeerDeviceId,
+				m_peer.ConnectedTo(x.PeerDeviceId)))
 			.ToArray();
 
-		return new StatusResult(m_peer.Connected, m_peer.DeviceId, bindings);
+		return new StatusResult(m_peer.Machines, bindings);
 	}
 
 	private static async Task RespondAsync<T>(SessionChannel channel, ControlFrame request, T payload, CancellationToken cancel)
