@@ -292,10 +292,11 @@ public class TrayMenuTests
 	[Fact]
 	public void An_offered_session_is_listed_with_the_machine_it_was_offered_to()
 	{
+		var session = Make.ConnectedSession();
 		var state = State("desktop", Peer("laptop", "Laptop")) with
 		{
-			Sessions = [Make.ConnectedSession()],
-			Shares = [new Share("share-1", Make.Session(), "laptop", "Physics sandbox")],
+			Sessions = [session],
+			Shares = [new Share("share-1", session.Session, "laptop", "Physics sandbox")],
 		};
 
 		var row = TrayMenu.Build(state).Single(i => i.Kind == ETrayItemKind.SharedSession);
@@ -309,9 +310,11 @@ public class TrayMenuTests
 	[Fact]
 	public void A_session_being_controlled_says_so()
 	{
+		var session = Make.ConnectedSession();
 		var state = State("desktop", Peer("laptop", "Laptop")) with
 		{
-			Shares = [new Share("share-1", Make.Session(), "laptop", "Physics sandbox")],
+			Sessions = [session],
+			Shares = [new Share("share-1", session.Session, "laptop", "Physics sandbox")],
 			ControlledShareIds = new HashSet<string> { "share-1" },
 		};
 
@@ -348,7 +351,28 @@ public class TrayMenuTests
 		};
 
 		var row = TrayMenu.Build(state).Single(i => i.Kind == ETrayItemKind.SharedSession);
-		Assert.Equal("Physics sandbox (a-machine-that-is-gone)", row.Text);
+		Assert.Equal("Physics sandbox (a-machine-that-is-gone)" + TrayMenu.SessionNotOpenSuffix, row.Text);
+	}
+
+	// A permission outlives its session so a restarted session can resume, but a row left by a closed or archived session must be
+	// recognisable, so two sessions with the same name can be told apart and the stale one withdrawn.
+	[Fact]
+	public void An_offer_whose_session_is_not_open_says_so()
+	{
+		var open = Make.ConnectedSession();
+		var state = State("desktop", Peer("laptop", "Laptop")) with
+		{
+			Sessions = [open],
+			Shares =
+			[
+				new Share("share-1", open.Session, "laptop", "rylogic-code"),
+				new Share("share-2", Make.Session(), "laptop", "rylogic-code"),
+			],
+		};
+
+		var rows = TrayMenu.Build(state).Where(i => i.Kind == ETrayItemKind.SharedSession).ToDictionary(i => i.ShareId!, i => i.Text);
+		Assert.Equal("rylogic-code (Laptop)", rows["share-1"]);
+		Assert.Equal("rylogic-code (Laptop)" + TrayMenu.SessionNotOpenSuffix, rows["share-2"]);
 	}
 
 	// Offers settle into a fixed order so a row does not move out from under the pointer.

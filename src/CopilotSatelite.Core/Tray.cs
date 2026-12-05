@@ -88,6 +88,7 @@ public static class TrayMenu
 	public const string NoOffersText = "No sessions offered by another PC — how do I get one?";
 	public const string NoSessionsText = "No Copilot sessions connected — how do I connect one?";
 	public const string AllSessionsSharedText = "All connected sessions can already be controlled";
+	public const string SessionNotOpenSuffix = " — session not open";
 	public const string NoMachineToShareWithText = "Add a machine before letting it control a session";
 
 	// Used in place of a machine name when more than one machine could be meant.
@@ -131,9 +132,14 @@ public static class TrayMenu
 		// and the action last. Each row opens what the permission is, which is also where it can be withdrawn.
 		foreach (var share in state.Shares.OrderBy(s => s.Label, StringComparer.OrdinalIgnoreCase).ThenBy(s => s.ShareId, StringComparer.Ordinal))
 		{
-			// The icon says whether control is in use now, so the text only names the session and the machine.
+			// The icon says whether control is in use now, so the text only names the session and the machine. A session that is
+			// not open here cannot do any work, which is said so a row left behind by a closed or archived session can be withdrawn.
 			var icon = state.ControlledShareIds.Contains(share.ShareId) ? ETrayRowIcon.ControlledFromPeer : ETrayRowIcon.ControllableFromPeer;
-			items.Add(new TrayItem(ETrayItemKind.SharedSession, Describe(share.Label, MachineName(state, share.PeerDeviceId)), Enabled: true, share.PeerDeviceId, share.ShareId, Icon: icon));
+			var text = Describe(share.Label, MachineName(state, share.PeerDeviceId));
+			if (!state.Sessions.Any(session => session.Session == share.Worker))
+				text += SessionNotOpenSuffix;
+
+			items.Add(new TrayItem(ETrayItemKind.SharedSession, text, Enabled: true, share.PeerDeviceId, share.ShareId, Icon: icon));
 		}
 
 		// Allowing control is disabled with the reason in the row rather than hidden, so a user looking for it finds

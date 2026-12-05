@@ -223,6 +223,11 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 		var worker = m_host.HostSessionIdOf(record.Binding.Worker)
 			?? throw new ProtocolException($"The controlled session on {Environment.MachineName} is not connected, so it cannot be archived from here.");
 		await m_host.ArchiveAsync(worker, cancel).ConfigureAwait(false);
+
+		// An archived session can never be controlled again, so its offer is withdrawn. The asking machine is not told
+		// separately, because it stops its own control once this request succeeds.
+		m_grants.Unshare(record.Binding.ShareId);
+		SessionsChanged?.Invoke();
 	}
 
 	// A Copilot session name within the app's 40 character limit.
