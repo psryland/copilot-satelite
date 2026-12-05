@@ -1,4 +1,5 @@
 #!/usr/bin/env pwsh
+#Requires -Version 7
 # Copilot Satelite — decide who may use your relay.
 #
 # The relay refuses every request except /healthz unless it carries a bearer token whose SHA-256 hash is in the relay's
