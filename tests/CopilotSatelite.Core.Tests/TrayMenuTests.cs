@@ -23,6 +23,16 @@ public class TrayMenuTests
 	}
 
 	[Fact]
+	public void the_running_version_is_shown_just_above_quit()
+	{
+		var items = TrayMenu.Build(State("desktop"));
+
+		Assert.Equal(ETrayItemKind.Version, items[^2].Kind);
+		Assert.Equal("Copilot Satelite v1.2.3", items[^2].Text);
+		Assert.False(items[^2].Enabled);
+	}
+
+	[Fact]
 	public void a_machine_that_has_answered_is_reported_as_connected()
 	{
 		var state = State("desktop", Peer("a1", "laptop")) with
@@ -198,6 +208,7 @@ public class TrayMenuTests
 		return new TrayState
 		{
 			MachineName = machine,
+			Version = "1.2.3",
 			Peers = peers,
 			Presence = new Dictionary<string, EPeerPresence>(),
 		};

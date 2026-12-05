@@ -24,6 +24,7 @@ public enum ETrayItemKind
 	ControllingSession,
 	ConnectSession,
 	StartRemoteSession,
+	Version,
 	Quit,
 	Separator,
 }
@@ -56,6 +57,9 @@ public sealed record TrayItem(ETrayItemKind Kind, string Text, bool Enabled = tr
 public sealed record TrayState
 {
 	public required string MachineName { get; init; }
+
+	// The version of Satelite running on this machine, such as "0.10.1".
+	public required string Version { get; init; }
 	public required IReadOnlyList<PairedPeer> Peers { get; init; }
 	public required IReadOnlyDictionary<string, EPeerPresence> Presence { get; init; }
 
@@ -96,6 +100,12 @@ public static class TrayMenu
 	public const string RelayText = "Relay settings…";
 	public const string NoMachineToStartOnText = "Add a machine before starting a session on it";
 	public const string QuitText = "Quit";
+
+	// The row that names the running version.
+	public static string VersionText(string version)
+	{
+		return $"Copilot Satelite v{version}";
+	}
 
 	// Windows silently truncates a longer tray tip. Nothing of variable length goes into the tip, so it stays
 	// well inside this by construction; the limit is stated so a later addition can be checked against it.
@@ -171,6 +181,10 @@ public static class TrayMenu
 
 		// The relay is only for machines on other networks, so its settings sit with adding machines rather than up front.
 		items.Add(new TrayItem(ETrayItemKind.RelaySettings, RelayText, !state.Adding));
+		items.Add(new TrayItem(ETrayItemKind.Separator, string.Empty, Enabled: false));
+
+		// The version sits beside Quit, out of the way, so the user can check it when comparing machines or reporting a problem.
+		items.Add(new TrayItem(ETrayItemKind.Version, VersionText(state.Version), Enabled: false));
 		items.Add(new TrayItem(ETrayItemKind.Quit, QuitText));
 		return items;
 	}

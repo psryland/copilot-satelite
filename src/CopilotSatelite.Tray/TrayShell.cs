@@ -1,4 +1,5 @@
 using CopilotSatelite.Core;
+using System.Reflection;
 
 namespace CopilotSatelite.Tray;
 
@@ -130,6 +131,9 @@ internal sealed class TrayShell : IDisposable
 			menu.BeginInvoke(RebuildIfClosed);
 	}
 
+	// The product version without the source revision the SDK appends after '+'.
+	private static readonly string s_version = (typeof(TrayShell).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown").Split('+')[0];
+
 	private TrayState State()
 	{
 		// A binding for a share this machine owns means another machine controls one of its sessions. Any other
@@ -140,6 +144,7 @@ internal sealed class TrayShell : IDisposable
 		return new TrayState
 		{
 			MachineName = m_identity.DisplayName,
+			Version = s_version,
 			Peers = m_peers,
 			Presence = m_bridge.Presence(),
 			Sessions = ConnectedSessions(),
@@ -570,6 +575,7 @@ internal sealed class TrayShell : IDisposable
 					break;
 				}
 				case ETrayItemKind.Heading:
+				case ETrayItemKind.Version:
 				{
 					menu.Items.Add(new ToolStripMenuItem(item.Text) { Enabled = item.Enabled });
 					break;
