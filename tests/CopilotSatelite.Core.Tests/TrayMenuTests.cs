@@ -431,4 +431,35 @@ public class TrayMenuTests
 
 		Assert.True(ConnectRow(state).Enabled);
 	}
+
+	// --- Starting a session on another machine ---
+
+	private static TrayItem StartRow(TrayState state)
+	{
+		return TrayMenu.Build(state).Single(i => i.Kind == ETrayItemKind.StartRemoteSession);
+	}
+
+	[Fact]
+	public void Starting_a_remote_session_needs_a_machine()
+	{
+		var row = StartRow(State("desktop"));
+
+		Assert.False(row.Enabled);
+		Assert.Equal(TrayMenu.NoMachineToStartOnText, row.Text);
+	}
+
+	[Fact]
+	public void Starting_a_remote_session_names_the_machine_it_would_reach()
+	{
+		// The only paired machine.
+		Assert.Equal("Start a session on Laptop…", StartRow(State("desktop", Peer("laptop", "Laptop"))).Text);
+
+		// The only connected one of several.
+		var state = State("desktop", Peer("laptop", "Laptop"), Peer("tablet", "Tablet")) with
+		{
+			Presence = new Dictionary<string, EPeerPresence> { ["tablet"] = EPeerPresence.Connected },
+		};
+		Assert.True(StartRow(state).Enabled);
+		Assert.Equal("Start a session on Tablet…", StartRow(state).Text);
+	}
 }

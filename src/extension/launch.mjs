@@ -1,0 +1,86 @@
+// Lists repositories and creates sessions through the Copilot app's own tools, which a session can run directly
+// without a model turn. The tools reply with text written for a model, so the parsing here is deliberately tolerant.
+
+// The text of a tool result, which the host may return as a plain string or as a result object.
+export function ResultText(result)
+{
+	// A failed tool reports its reason in the same text field a successful one uses for its answer.
+	if (typeof result === "string")
+		return result;
+
+	const text = result?.textResultForLlm ?? result?.content ?? result?.text ?? "";
+	if (result?.resultType && result.resultType !== "success")
+		throw new Error(text || `The Copilot app's tool failed (${result.resultType}).`);
+
+	return typeof text === "string" ? text : JSON.stringify(text);
+}
+
+// The repositories in the text of a 'list_repositories' result. The text starts with a sentence for the model,
+// followed by JSON that is either the list or an object holding it.
+export function ParseRepositories(text)
+{
+	// Read the JSON from the first bracket on, since the sentence before it is not part of the data.
+	const start = text.search(/[[{]/);
+	if (start < 0)
+		throw new Error("The Copilot app did not return a repository list.");
+
+	const data = JSON.parse(text.slice(start));
+	const items = Array.isArray(data) ? data : Object.values(data).find(Array.isArray);
+	if (!items)
+		throw new Error("The Copilot app did not return a repository list.");
+
+	// Only what a person needs to choose, and what a session is created from, crosses to the other machine.
+	return items
+		.filter(item => typeof item?.id === "string" && item.id.length !== 0)
+		.map(item => ({ id: item.id, name: item.name ?? item.id, repository: item.github_repo ?? null }));
+}
+
+// The new session's identifier in the text of a 'create_session' result. A code session's text says "(id: ...)"
+// and a chat's says "(session_id: ...)".
+export function ParseSessionId(text)
+{
+	// The identifier is a GUID, which nothing else in the text resembles.
+	const match = /\((?:session_)?id: ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)/i.exec(text);
+	if (!match)
+		throw new Error(`The Copilot app did not say which session it created: ${text}`);
+
+	return match[1];
+}
+
+// The 'create_session' arguments for a request from the bridge. A request with no project creates a chat, which
+// needs no repository. Either way the session is independent of the one creating it, and starts in interactive mode.
+export function CreateSessionArguments(request)
+{
+	// Fields common to both kinds of session.
+	const common = {
+		name: request.name,
+		coordinate_with_creator: false,
+		detached: true,
+		kickoff: { prompt: request.prompt, mode: "interactive" },
+	};
+
+	// A code session uses the repository's own checkout rather than a new worktree.
+	if (request.project_id)
+		return { ...common, project_id: request.project_id, workspace_type: "branch" };
+
+	return { ...common, session_kind: "chat" };
+}
+
+// Runs one of the Copilot app's tools from 'session' and returns its result text.
+async function Execute(session, name, args)
+{
+	// The tool runs with the session's permissions, exactly as if the session's model had called it.
+	return ResultText(await session.rpc.tools.execute({ name, arguments: args }));
+}
+
+// The repositories configured in the Copilot app on this machine.
+export async function ListRepositories(session)
+{
+	return ParseRepositories(await Execute(session, "list_repositories", {}));
+}
+
+// Creates a session for the bridge's request and returns its host session identifier.
+export async function SpawnSession(session, request)
+{
+	return ParseSessionId(await Execute(session, "create_session", CreateSessionArguments(request)));
+}

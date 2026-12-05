@@ -23,6 +23,7 @@ public enum ETrayItemKind
 	ShareSession,
 	ControllingSession,
 	ConnectSession,
+	StartRemoteSession,
 	Quit,
 	Separator,
 }
@@ -92,6 +93,7 @@ public static class TrayMenu
 	// Used in place of a machine name when more than one machine could be meant.
 	public const string AnotherMachineText = "another machine";
 	public const string RelayText = "Relay settings…";
+	public const string NoMachineToStartOnText = "Add a machine before starting a session on it";
 	public const string QuitText = "Quit";
 
 	// Windows silently truncates a longer tray tip. Nothing of variable length goes into the tip, so it stays
@@ -151,6 +153,10 @@ public static class TrayMenu
 		// instead of needing to know about the extension's tools. With no offer, clicking it explains how to get one.
 		var has_offers = state.Offers.Count != 0;
 		items.Add(new TrayItem(ETrayItemKind.ConnectSession, has_offers ? TakeControlText(state) : NoOffersText, Enabled: true, Help: has_offers ? null : NoOffersHelp(state)));
+
+		// Starting a new session there needs only a paired machine; whether it can be reached is found out when the row is used.
+		var can_start = state.Peers.Count != 0;
+		items.Add(new TrayItem(ETrayItemKind.StartRemoteSession, can_start ? StartRemoteText(state) : NoMachineToStartOnText, can_start));
 		items.Add(new TrayItem(ETrayItemKind.Separator, string.Empty, Enabled: false));
 
 		// Offering to add a second machine while one is already being added would start a competing
@@ -196,6 +202,16 @@ public static class TrayMenu
 		var connected = state.Peers.Where(p => PresenceOf(state, p.DeviceId) == EPeerPresence.Connected).ToArray();
 		var machine = connected.Length == 1 ? connected[0].DisplayName : AnotherMachineText;
 		return $"Control a session on {machine}…";
+	}
+
+	// The row that starts a new session on a paired machine and controls it from here. It names the machine whenever only one could be meant.
+	public static string StartRemoteText(TrayState state)
+	{
+		// A single connected machine is the one a request would reach; otherwise a single paired machine is the only one it could reach.
+		ArgumentNullException.ThrowIfNull(state);
+		var connected = state.Peers.Where(p => PresenceOf(state, p.DeviceId) == EPeerPresence.Connected).ToArray();
+		var machine = connected.Length == 1 ? connected[0].DisplayName : state.Peers.Count == 1 ? state.Peers[0].DisplayName : AnotherMachineText;
+		return $"Start a session on {machine}…";
 	}
 
 	// Explains how a Copilot session connects to this machine's Satelite.

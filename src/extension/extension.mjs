@@ -2,6 +2,7 @@ import { joinSession } from "@github/copilot-sdk/extension";
 import { randomUUID } from "node:crypto";
 import { userInfo } from "node:os";
 import { Identify } from "./identity.mjs";
+import { ListRepositories, SpawnSession } from "./launch.mjs";
 import { BridgeLink } from "./link.mjs";
 import { PeerDeviceId } from "./peer-status.mjs";
 import { SessionRuntime } from "./runtime.mjs";
@@ -255,6 +256,11 @@ link.OnAttach(async client =>
 		await ConnectToOffer(offer, offer.peer_name, false);
 		await session.log(`Satelite: this session now controls "${offer.label}" on ${offer.peer_name}.`);
 	}));
+
+	// The bridge asks a connected session to start new sessions on its behalf, because only a session can run the app's tools.
+	// These do not touch this session's own work, so they are not queued behind it.
+	client.OnRepositories(() => ListRepositories(session));
+	client.OnSpawn(request => SpawnSession(session, request));
 
 	if (runtime === undefined)
 	{

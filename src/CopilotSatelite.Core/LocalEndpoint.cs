@@ -121,7 +121,12 @@ public sealed class LocalEndpoint(string pipe_name, BootstrapRegistry registry)
 	// token it was given; a session connecting for the first time has none and names itself instead.
 	private ConnectionIdentity Establish(string? line)
 	{
+		// A session on another control version would misread or ignore the bridge's frames, and a request it
+		// ignores is never answered. It is refused here so it is never chosen to serve anything.
 		var hello = Read(line);
+		if (hello.Version != Control.Version)
+			throw new BootstrapException(EBootstrapFailure.VersionMismatch, $"This session's Satelite extension speaks control version {hello.Version?.ToString() ?? "unknown"}, but the bridge speaks {Control.Version}. Restart the Copilot session.");
+
 		if (hello.Token is not null)
 			return m_registry.Redeem(hello.Token.Trim());
 

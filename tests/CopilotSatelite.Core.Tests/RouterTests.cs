@@ -183,6 +183,59 @@ public sealed class RouterTests : IDisposable
 		await Assert.ThrowsAsync<ProtocolException>(() => router.OffersAsync(m_cancel.Token));
 	}
 
+	// Stands in for the bridge that starts Copilot sessions on the machine asked to launch one.
+	private sealed class FakeLauncher : IRemoteLaunchHandler
+	{
+		public List<(string DeviceId, string ProjectId)> Launches { get; } = [];
+
+		public Task<IReadOnlyList<CopilotProject>> ProjectsAsync(CancellationToken cancel)
+		{
+			return Task.FromResult<IReadOnlyList<CopilotProject>>([new CopilotProject("p1", "Physics", null)]);
+		}
+
+		public Task<PeerLaunchResult> LaunchAsync(PairedPeer requester, string project_id, CancellationToken cancel)
+		{
+			// An unknown repository is refused, the way the real bridge refuses one Copilot does not have.
+			if (project_id != "p1")
+				throw new ProtocolException("That repository is not configured in Copilot.");
+
+			Launches.Add((requester.DeviceId, project_id));
+			return Task.FromResult(new PeerLaunchResult("share-1", "Physics"));
+		}
+	}
+
+	// The laptop lists the desktop's repositories and asks it to start a session, and the desktop sees who asked.
+	[Fact]
+	public async Task A_machine_can_list_the_peer_repositories_and_ask_it_to_launch_a_session()
+	{
+		// Only the desktop can launch sessions.
+		using var desktop_store = NewStore();
+		using var laptop_store = NewStore();
+		var launcher = new FakeLauncher();
+		using var desktop = new PeerRouter(desktop_store, new GrantBook(), "desktop", launcher: launcher);
+		using var laptop = new PeerRouter(laptop_store, new GrantBook(), "laptop");
+		var (desktop_link, laptop_link) = await ConnectedPair();
+		var desktop_serving = desktop.ServeAsync(desktop_link, ELinkRoute.Answered, (_, _) => Task.CompletedTask, m_cancel.Token);
+		var laptop_serving = laptop.ServeAsync(laptop_link, ELinkRoute.Dialled, (_, _) => Task.CompletedTask, m_cancel.Token);
+
+		// The laptop lists and launches; the desktop has no launcher to answer the reverse.
+		var projects = await laptop.ProjectsAsync(m_cancel.Token);
+		Assert.Equal("desktop", projects.Peer.DeviceId);
+		Assert.Equal("p1", Assert.Single(projects.Projects).Id);
+
+		var launched = await laptop.LaunchAsync(projects.Peer, "p1", m_cancel.Token);
+		Assert.Equal(new PeerLaunchResult("share-1", "Physics"), launched);
+		Assert.Equal([("laptop", "p1")], launcher.Launches);
+
+		var refused = await Assert.ThrowsAsync<ProtocolException>(() => laptop.LaunchAsync(projects.Peer, "p2", m_cancel.Token));
+		Assert.Equal("That repository is not configured in Copilot.", refused.Message);
+		await Assert.ThrowsAsync<ProtocolException>(() => desktop.ProjectsAsync(m_cancel.Token));
+
+		desktop.Drop("laptop");
+		laptop.Drop("desktop");
+		await Task.WhenAll(desktop_serving, laptop_serving);
+	}
+
 	// Two machines that met through the relay and then find each other directly move to the direct link.
 	[Fact]
 	public async Task The_preferred_direct_link_displaces_a_relayed_one()

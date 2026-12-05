@@ -3,6 +3,14 @@ using System.Net.Sockets;
 
 namespace CopilotSatelite.Core;
 
+// The steps of starting a remote session, in order, reported so the person waiting can see which one is slow or failed.
+public enum ELaunchStep
+{
+	StartingRemote,
+	StartingLocal,
+	Connecting,
+}
+
 // The bridge for one machine, assembled and running: it serves the sessions that connect over the local pipe,
 // accepts the paired machine when it calls, and calls the paired machine when it does not.
 //
@@ -10,7 +18,7 @@ namespace CopilotSatelite.Core;
 // single peer link and reports a single connected device, and it matches what this is for: a desktop and a
 // laptop. Several machines may be paired and any of them may be the one that connects, but they do not all
 // connect at once, and a second machine calling while one is connected is turned away rather than queued.
-public sealed class BridgeService : IDisposable
+public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 {
 	private readonly MachineIdentity m_identity;
 	private readonly Store m_store;
@@ -63,7 +71,7 @@ public sealed class BridgeService : IDisposable
 		m_relay = relay;
 		m_time = time ?? TimeProvider.System;
 		m_peers = [.. peers];
-		m_router = new PeerRouter(store, m_grants, identity.DeviceId);
+		m_router = new PeerRouter(store, m_grants, identity.DeviceId, launcher: this);
 		m_host = new BridgeHost(store, m_grants, m_router);
 		m_endpoint = new LocalEndpoint(pipe_name, m_registry);
 		Port = port;
@@ -112,6 +120,71 @@ public sealed class BridgeService : IDisposable
 		ArgumentNullException.ThrowIfNull(offer);
 		ArgumentException.ThrowIfNullOrWhiteSpace(peer_name);
 		return m_host.ConnectAsync(proxy, offer, peer_name, cancel);
+	}
+
+	// How long a newly created Copilot session is given to start and connect to the bridge.
+	public static readonly TimeSpan SessionStartPatience = TimeSpan.FromSeconds(90);
+
+	// Reads the repositories configured in the Copilot app on the connected paired machine.
+	public Task<PeerProjects> RemoteProjectsAsync(CancellationToken cancel = default)
+	{
+		return m_router.ProjectsAsync(cancel);
+	}
+
+	// Starts a Copilot session on 'project' on the paired machine 'peer', starts a chat on this machine, and makes the
+	// chat control the remote session. 'progress' reports each step as it begins, so a failure can name the step.
+	// A remote session already started stays offered to this machine if a later step fails.
+	public async Task<ConnectedSession> LaunchRemoteAsync(PairedPeer peer, CopilotProject project, IProgress<ELaunchStep>? progress = null, CancellationToken cancel = default)
+	{
+		ArgumentNullException.ThrowIfNull(peer);
+		ArgumentNullException.ThrowIfNull(project);
+
+		// The worker session and its offer are created by the paired machine, which owns them.
+		progress?.Report(ELaunchStep.StartingRemote);
+		var offer = await m_router.LaunchAsync(peer, project.Id, cancel).ConfigureAwait(false);
+
+		// The controller needs no repository, so it is a chat. It must connect to the bridge before it can bind.
+		progress?.Report(ELaunchStep.StartingLocal);
+		var prompt = $"This chat was created by Copilot Satelite to control a Copilot session on {peer.DisplayName}. Do nothing now; wait for the user's prompts.";
+		var host_session_id = await m_host.SpawnAsync(new SpawnRequest(null, SessionName($"{project.Name} on {peer.DisplayName}"), prompt), cancel).ConfigureAwait(false);
+		var controller = await m_host.WaitForSessionAsync(host_session_id, SessionStartPatience, cancel).ConfigureAwait(false);
+
+		// Binding is the same step the tray's Connect performs, so the chat ends up exactly as if the user had connected it.
+		progress?.Report(ELaunchStep.Connecting);
+		await m_host.ConnectAsync(controller.Session, new PeerOffer(offer.ShareId, offer.Label), peer.DisplayName, cancel).ConfigureAwait(false);
+		return controller;
+	}
+
+	// Lists this machine's Copilot repositories for a paired machine.
+	Task<IReadOnlyList<CopilotProject>> IRemoteLaunchHandler.ProjectsAsync(CancellationToken cancel)
+	{
+		return m_host.RepositoriesAsync(cancel);
+	}
+
+	// Starts a session on one of this machine's repositories and offers it to the paired machine that asked.
+	// Pairing is the consent: a paired machine may already be offered any session, so no dialog is shown here.
+	async Task<PeerLaunchResult> IRemoteLaunchHandler.LaunchAsync(PairedPeer requester, string project_id, CancellationToken cancel)
+	{
+		// Only a repository the Copilot app here already has configured may be used.
+		var projects = await m_host.RepositoriesAsync(cancel).ConfigureAwait(false);
+		var project = projects.FirstOrDefault(p => p.Id == project_id)
+			?? throw new ProtocolException($"That repository is not configured in Copilot on {Environment.MachineName}.");
+
+		// The new session must connect to the bridge before it can be offered.
+		var prompt = $"This session was created by Copilot Satelite so {requester.DisplayName} can control it. Do nothing now; wait for tasks.";
+		var host_session_id = await m_host.SpawnAsync(new SpawnRequest(project.Id, SessionName($"{project.Name} for {requester.DisplayName}"), prompt), cancel).ConfigureAwait(false);
+		var worker = await m_host.WaitForSessionAsync(host_session_id, SessionStartPatience, cancel).ConfigureAwait(false);
+
+		// Offer it to the machine that asked, named after the repository.
+		var share = Share(worker.Session, requester.DeviceId, project.Name);
+		return new PeerLaunchResult(share.ShareId, share.Label);
+	}
+
+	// A Copilot session name within the app's 40 character limit.
+	private static string SessionName(string name)
+	{
+		const int max_length = 40;
+		return name.Length <= max_length ? name : name[..max_length].TrimEnd();
 	}
 
 	// Mints the token one session presents when its extension connects. The token is what proves which session

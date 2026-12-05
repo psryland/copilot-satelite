@@ -11,12 +11,12 @@ internal static class Make
 	// breaks these tests rather than leaving them agreeing with an outdated shape.
 	public static string Hello(string token)
 	{
-		return JsonSerializer.Serialize(new SessionHello(token, null), Protocol.Json);
+		return JsonSerializer.Serialize(new SessionHello(token, null, Version: Control.Version), Protocol.Json);
 	}
 
-	public static string Hello(SessionRef session)
+	public static string Hello(SessionRef session, int? version = Control.Version)
 	{
-		return JsonSerializer.Serialize(new SessionHello(null, session), Protocol.Json);
+		return JsonSerializer.Serialize(new SessionHello(null, session, Version: version), Protocol.Json);
 	}
 
 	public static JsonElement Payload(string text = "hello")

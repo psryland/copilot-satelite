@@ -188,6 +188,27 @@ cancellation, and auxiliary model calls such as title generation and compaction 
 two-machine testing. The current streaming response begins when the remote task completes, so it
 does not yet provide keepalive or progress chunks during a long profiling or UI task.
 
+## Starting a new session on another machine
+
+Instead of allowing and taking control of sessions that already exist, the tray can create both
+ends at once. Right-click the tray icon and choose **Start a session on {machine}…**. The window
+lists the repositories configured in Copilot on that machine; filter, pick one, and choose
+**Create**. Satelite then:
+
+1. starts a new Copilot session on that repository on the other machine, using the repository's
+   existing checkout rather than a new worktree, and allows this machine to control it;
+2. starts a new Copilot chat on this machine, which needs no repository;
+3. gives the chat control of the new session.
+
+Each step is shown in the window, and a failure is reported there so you can try again. Pairing is
+the consent: the other machine does not ask before starting the session. If a later step fails,
+the session on the other machine stays open and allowed, and you can take control of it as
+described above.
+
+Both machines need at least one Copilot session open, because Satelite creates sessions through
+Copilot's own tools in a connected session. The row is unavailable until a machine is paired.
+Both machines must run this version or later.
+
 The sending bridge requires the receiving bridge to acknowledge that each prompt was durably
 recorded. If a connection appears open but the other PC does not acknowledge within 30 seconds,
 the prompt fails visibly and the stale link is replaced instead of leaving the Host session

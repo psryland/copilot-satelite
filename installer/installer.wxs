@@ -101,6 +101,9 @@
 			<Component Id="ExtensionIdentityComponent" Directory="EXTENSIONFOLDER" Guid="1B83246B-59AE-43D5-971D-21167FD2D9E9">
 				<File Id="ExtensionIdentity" Source="$(var.TargetDir)\extension\identity.mjs" KeyPath="yes" />
 			</Component>
+			<Component Id="ExtensionLaunchComponent" Directory="EXTENSIONFOLDER" Guid="AC4CB970-ADA0-40A9-AD38-9AC55AC011E9">
+				<File Id="ExtensionLaunch" Source="$(var.TargetDir)\extension\launch.mjs" KeyPath="yes" />
+			</Component>
 			<Component Id="ExtensionLinkComponent" Directory="EXTENSIONFOLDER" Guid="07CC6406-EA5C-48DE-8EDA-5C0B4BEB36C9">
 				<File Id="ExtensionLink" Source="$(var.TargetDir)\extension\link.mjs" KeyPath="yes" />
 			</Component>

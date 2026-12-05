@@ -288,10 +288,32 @@ public sealed class LocalEndpointTests : IDisposable
 		using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 		await client.ConnectAsync(m_cancel.Token);
 		var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
-		await writer.WriteLineAsync("{}");
+		await writer.WriteLineAsync($$"""{"version":{{Control.Version}}}""");
 
 		var error = await Assert.ThrowsAsync<BootstrapException>(() => accept);
 		Assert.Equal(EBootstrapFailure.UnknownToken, error.Reason);
+	}
+
+	// A session still running an older extension would silently ignore requests it does not know, so it is refused
+	// at the greeting rather than being left connected where the bridge could choose it to serve one.
+	[Fact]
+	public async Task A_session_on_another_control_version_is_refused()
+	{
+		var registry = new BootstrapRegistry();
+
+		var name = PipeName();
+		var endpoint = new LocalEndpoint(name, registry);
+		using var listener = endpoint.CreateListener();
+
+		var accept = endpoint.AcceptAsync(listener, m_cancel.Token);
+
+		using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+		await client.ConnectAsync(m_cancel.Token);
+		var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
+		await writer.WriteLineAsync(Make.Hello(Make.Session(), version: null));
+
+		var error = await Assert.ThrowsAsync<BootstrapException>(() => accept);
+		Assert.Equal(EBootstrapFailure.VersionMismatch, error.Reason);
 	}
 
 	// Nothing is known about who sent a greeting that cannot be read, so it is refused the same way as a wrong

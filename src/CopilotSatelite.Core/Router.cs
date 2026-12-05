@@ -16,12 +16,12 @@ public enum ELinkRoute
 // The peer side of the bridge: it holds whichever link is currently authenticated, replays what the peer is
 // missing when one is established, and reports honestly that there is no peer when there is not. The host sends
 // through this, so work submitted while the peer is away is held rather than lost.
-public sealed class PeerRouter(Store store, GrantBook grants, string device_id, TimeSpan? acknowledgement_timeout = null, TimeSpan? link_patience = null) : IPeerChannel, IDisposable
+public sealed class PeerRouter(Store store, GrantBook grants, string device_id, TimeSpan? acknowledgement_timeout = null, TimeSpan? link_patience = null, IRemoteLaunchHandler? launcher = null) : IPeerChannel, IDisposable
 {
 	// How long a request that needs the paired machine waits for a link to come up before reporting it unreachable.
 	public static readonly TimeSpan DefaultLinkPatience = TimeSpan.FromSeconds(30);
 
-	private readonly PeerSession m_session = new(store, grants);
+	private readonly PeerSession m_session = new(store, grants, launcher);
 	private readonly GrantBook m_grants = grants;
 	private readonly string m_device_id = device_id;
 	private readonly TimeSpan m_acknowledgement_timeout = acknowledgement_timeout ?? PeerSession.EnvelopeAcknowledgementTimeout;
@@ -236,6 +236,25 @@ public sealed class PeerRouter(Store store, GrantBook grants, string device_id, 
 			new PeerBindRequest(share_id, proxy),
 			cancel).ConfigureAwait(false);
 		return m_grants.Adopt(result.Binding, link.Peer.DeviceId, result.WorkerLabel);
+	}
+
+	// Reads the repositories configured in the Copilot app on the connected paired machine.
+	public async Task<PeerProjects> ProjectsAsync(CancellationToken cancel)
+	{
+		var link = await LinkAsync(cancel).ConfigureAwait(false);
+		var result = await link.RequestAsync<PeerProjectsRequest, PeerProjectsResult>(EPeerFrameKind.Projects, new PeerProjectsRequest(), cancel).ConfigureAwait(false);
+		return new PeerProjects(link.Peer, result.Projects);
+	}
+
+	// Asks the paired machine 'peer' to start a Copilot session on one of its repositories and offer it to this machine.
+	public async Task<PeerLaunchResult> LaunchAsync(PairedPeer peer, string project_id, CancellationToken cancel)
+	{
+		// The repositories were listed on one machine, so the request must go to that same machine.
+		var link = await LinkAsync(cancel).ConfigureAwait(false);
+		if (link.Peer.DeviceId != peer.DeviceId)
+			throw new ProtocolException($"{peer.DisplayName} is no longer the connected machine.");
+
+		return await link.RequestAsync<PeerLaunchRequest, PeerLaunchResult>(EPeerFrameKind.Launch, new PeerLaunchRequest(project_id), cancel).ConfigureAwait(false);
 	}
 
 	// Live notification gives the connected machine an immediate answer. The persisted revocation in every

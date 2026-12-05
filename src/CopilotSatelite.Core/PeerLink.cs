@@ -36,6 +36,25 @@ public sealed record PeerBindRequest(string ShareId, SessionRef Proxy);
 // The worker label lets the proxy machine name the session it now controls without another round trip.
 public sealed record PeerBindResult(Binding Binding, string WorkerLabel);
 public sealed record PeerRevokeRequest(string BindingId, string Reason);
+
+// Asks the other machine which repositories are configured in its Copilot app.
+public sealed record PeerProjectsRequest;
+public sealed record PeerProjectsResult(IReadOnlyList<CopilotProject> Projects);
+
+// Asks the other machine to create a Copilot session on one of its repositories and to let the asking machine
+// control it. The result is the offer for that session, which the asking machine binds to like any other offer.
+public sealed record PeerLaunchRequest(string ProjectId);
+public sealed record PeerLaunchResult(string ShareId, string Label);
+
+// The repositories configured in the Copilot app on one paired machine.
+public sealed record PeerProjects(PairedPeer Peer, IReadOnlyList<CopilotProject> Projects);
+
+// What a machine does when a paired machine asks it to list its repositories or to start a session.
+public interface IRemoteLaunchHandler
+{
+	Task<IReadOnlyList<CopilotProject>> ProjectsAsync(CancellationToken cancel);
+	Task<PeerLaunchResult> LaunchAsync(PairedPeer requester, string project_id, CancellationToken cancel);
+}
 public sealed record PeerAcknowledged(string Id);
 public sealed record PeerFailure(string Reason);
 
@@ -47,6 +66,8 @@ public enum EPeerFrameKind
 	Offers,
 	Bind,
 	Revoke,
+	Projects,
+	Launch,
 	Result,
 	Failure,
 }
@@ -201,7 +222,7 @@ public sealed class PeerLink : IDisposable
 	// supplies the caller identity; no device identifier from the request is trusted.
 	public async Task<TResult> RequestAsync<TRequest, TResult>(EPeerFrameKind kind, TRequest request, CancellationToken cancel)
 	{
-		if (kind is not EPeerFrameKind.Offers and not EPeerFrameKind.Bind and not EPeerFrameKind.Revoke)
+		if (kind is not EPeerFrameKind.Offers and not EPeerFrameKind.Bind and not EPeerFrameKind.Revoke and not EPeerFrameKind.Projects and not EPeerFrameKind.Launch)
 			throw new ArgumentOutOfRangeException(nameof(kind), kind, "Only peer request kinds can await a result.");
 
 		var correlation_id = Ids.New();
@@ -318,13 +339,14 @@ public sealed class PeerLink : IDisposable
 
 // Drives one peer link: replays whatever the peer is missing, then pumps messages in both directions. Delivery
 // state is recorded as it happens so an interrupted connection leaves an accurate record rather than a guess.
-public sealed class PeerSession(Store store, GrantBook grants)
+public sealed class PeerSession(Store store, GrantBook grants, IRemoteLaunchHandler? launcher = null)
 {
 	// The maximum wait for the peer to prove that one envelope reached durable storage.
 	public static readonly TimeSpan EnvelopeAcknowledgementTimeout = TimeSpan.FromSeconds(30);
 
 	private readonly Store m_store = store;
 	private readonly GrantBook m_grants = grants;
+	private readonly IRemoteLaunchHandler? m_launcher = launcher;
 
 	// Built from the inbox, because a watermark must describe what was durably stored rather than what was
 	// merely seen: anything not written would otherwise never be re-sent after a crash.
@@ -472,6 +494,34 @@ public sealed class PeerSession(Store store, GrantBook grants)
 					}
 					break;
 				}
+				case EPeerFrameKind.Projects:
+				{
+					// Answered off the read pump, because reading the list waits on a local session.
+					_ = AnswerAsync(link, frame, async () =>
+					{
+						// Only the request's shape is checked; the requester is the authenticated peer.
+						_ = frame.Payload.Deserialize<PeerProjectsRequest>(PeerLink.Json)
+							?? throw new ProtocolException("A projects frame carried no request.");
+						return new PeerProjectsResult(await Launcher().ProjectsAsync(cancel).ConfigureAwait(false));
+					}, cancel);
+					break;
+				}
+				case EPeerFrameKind.Launch:
+				{
+					// Answered off the read pump, because starting a session takes up to a minute and the pump must keep
+					// carrying other traffic, including the results of this machine's own requests.
+					_ = AnswerAsync(link, frame, async () =>
+					{
+						// The project must be named; the launcher checks it is one configured here.
+						var request = frame.Payload.Deserialize<PeerLaunchRequest>(PeerLink.Json)
+							?? throw new ProtocolException("A launch frame carried no request.");
+						if (string.IsNullOrWhiteSpace(request.ProjectId))
+							throw new ProtocolException("A launch request must name a repository.");
+
+						return await Launcher().LaunchAsync(link.Peer, request.ProjectId, cancel).ConfigureAwait(false);
+					}, cancel);
+					break;
+				}
 				case EPeerFrameKind.Result:
 				case EPeerFrameKind.Failure:
 				{
@@ -491,6 +541,42 @@ public sealed class PeerSession(Store store, GrantBook grants)
 	public Task PumpAsync(PeerLink link, CancellationToken cancel)
 	{
 		return PumpAsync(link, Record, cancel);
+	}
+
+	// The handler for repository and launch requests, or a refusal when this bridge cannot start sessions.
+	private IRemoteLaunchHandler Launcher()
+	{
+		return m_launcher ?? throw new ProtocolException("The paired machine cannot start Copilot sessions.");
+	}
+
+	// Answers one peer request with the result of 'answer', or refuses it with the reason it failed. Any failure is
+	// reported rather than ending the link, because a failed launch says nothing about the link's integrity.
+	private static async Task AnswerAsync<T>(PeerLink link, PeerFrame frame, Func<Task<T>> answer, CancellationToken cancel)
+	{
+		try
+		{
+			// Produce the answer before responding so a failure is reported in place of a result.
+			T result;
+			try
+			{
+				result = await answer().ConfigureAwait(false);
+			}
+			catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+			{
+				return;
+			}
+			catch (Exception error)
+			{
+				await link.RefuseAsync(frame.CorrelationId, error.Message, cancel).ConfigureAwait(false);
+				return;
+			}
+
+			await link.RespondAsync(frame.CorrelationId, result, cancel).ConfigureAwait(false);
+		}
+		catch (Exception)
+		{
+			// The link closed before the answer could be sent; the requester sees its request fail with the link.
+		}
 	}
 
 	private Task Record(Envelope message, CancellationToken cancel)

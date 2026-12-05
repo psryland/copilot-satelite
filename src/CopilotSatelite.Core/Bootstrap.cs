@@ -11,6 +11,7 @@ public enum EBootstrapFailure
 	TokenExpired,
 	GenerationReplaced,
 	WrongSession,
+	VersionMismatch,
 }
 
 public sealed class BootstrapException(EBootstrapFailure reason, string message) : Exception(message)
@@ -18,13 +19,14 @@ public sealed class BootstrapException(EBootstrapFailure reason, string message)
 	public EBootstrapFailure Reason { get; } = reason;
 }
 
-// What a connection says first: either the token it already holds, or the session it is enrolling as.
+// What a connection says first: the control version it speaks, and either the token it already holds or the
+// session it is enrolling as.
 //
 // A session that has just started has no token, because only the session knows which session it is and the
 // bridge has nothing to write a token into. Enrolling is safe because it grants nothing on its own: the pipe
 // already admits only this Windows account, and nothing can reach an enrolled session until the user offers
 // it to a machine from the tray.
-public sealed record SessionHello(string? Token, SessionRef? Session, string? HostSessionId = null);
+public sealed record SessionHello(string? Token, SessionRef? Session, string? HostSessionId = null, int? Version = null);
 
 // A token minted for exactly one session, to be written into that session's extension configuration and
 // presented once when it connects.

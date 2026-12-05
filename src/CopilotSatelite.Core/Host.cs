@@ -25,12 +25,15 @@ public interface IPeerChannel
 
 // One connected session. The host answers its requests and pushes deliveries to it, so both sides write to the
 // same pipe; the writer is serialized because two interleaved frames would corrupt the newline framing.
-internal sealed class SessionChannel(LocalConnection connection) : IDisposable
+internal sealed class SessionChannel(LocalConnection connection, long connect_order) : IDisposable
 {
 	private readonly SemaphoreSlim m_writing = new(1, 1);
 	private readonly ConcurrentDictionary<string, TaskCompletionSource<ControlFrame>> m_pending = new();
 
 	public LocalConnection Connection { get; } = connection;
+
+	// Increases with each connection the host accepts, so the most recently connected session can be found.
+	public long ConnectOrder { get; } = connect_order;
 	public SessionRef Session => Connection.Identity.Session;
 	public string? HostSessionId => Connection.Identity.HostSessionId;
 
@@ -96,9 +99,14 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 	private readonly GrantBook m_grants = grants;
 	private readonly IPeerChannel m_peer = peer;
 	private readonly ConcurrentDictionary<SessionRef, SessionChannel> m_sessions = new();
+	private long m_connect_count;
 
 	public Store Store => m_store;
 	public GrantBook Grants => m_grants;
+
+	// How long a session may take to run one of the Copilot app's tools for the bridge. These tools answer within
+	// seconds, so a session that takes longer is stuck, and waiting on it would leave the caller with no reason.
+	public TimeSpan ToolPatience { get; init; } = TimeSpan.FromSeconds(60);
 
 	// The sessions connected right now. Sharing can only offer these, because a share names a session
 	// generation and a generation that is not connected cannot be handed any work.
@@ -122,17 +130,88 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 		if (!m_sessions.TryGetValue(proxy, out var channel))
 			throw new ProtocolException("The selected Copilot session is no longer connected.");
 
-		var response = await channel.RequestAsync(
-			EControlKind.Connect,
-			new ConnectNotice(offer.ShareId, offer.Label, peer_name),
-			cancel).ConfigureAwait(false);
+		_ = await AskAsync<ConnectNotice, AcknowledgedResult>(channel, EControlKind.Connect, new ConnectNotice(offer.ShareId, offer.Label, peer_name), cancel).ConfigureAwait(false);
+	}
 
+	// Lists the repositories configured in the Copilot app on this machine, read through a connected session.
+	public async Task<IReadOnlyList<CopilotProject>> RepositoriesAsync(CancellationToken cancel)
+	{
+		var result = await AskToolAsync<RepositoriesRequest, RepositoriesResult>(EControlKind.Repositories, new RepositoriesRequest(), "list its repositories", cancel).ConfigureAwait(false);
+		return result.Projects;
+	}
+
+	// Creates a new Copilot session through a connected session, and returns the Copilot app's identifier for it.
+	// The new session connects to this bridge on its own once its runtime has started; see WaitForSessionAsync.
+	public async Task<string> SpawnAsync(SpawnRequest request, CancellationToken cancel)
+	{
+		var result = await AskToolAsync<SpawnRequest, SpawnResult>(EControlKind.Spawn, request, "start a session", cancel).ConfigureAwait(false);
+		if (string.IsNullOrWhiteSpace(result.HostSessionId))
+			throw new ProtocolException("Copilot did not report the identifier of the session it created.");
+
+		return result.HostSessionId;
+	}
+
+	// Waits until the session with the given Copilot app identifier is connected, and returns it.
+	// Throws a TimeoutException if it does not connect within 'patience'.
+	public async Task<ConnectedSession> WaitForSessionAsync(string host_session_id, TimeSpan patience, CancellationToken cancel)
+	{
+		// Subscribe before looking, so a session that connects between the look and the wait is not missed.
+		var connected = new TaskCompletionSource<ConnectedSession>(TaskCreationOptions.RunContinuationsAsynchronously);
+		void Check()
+		{
+			// Any change in the connected set may be the awaited session.
+			var match = Sessions.FirstOrDefault(session => session.HostSessionId == host_session_id);
+			if (match is not null)
+				connected.TrySetResult(match);
+		}
+
+		SessionsChanged += Check;
+		try
+		{
+			// The session may already be connected.
+			Check();
+			return await connected.Task.WaitAsync(patience, cancel).ConfigureAwait(false);
+		}
+		finally
+		{
+			SessionsChanged -= Check;
+		}
+	}
+
+	// The session that runs Copilot app tools for the bridge. Any connected session can, and the most recently
+	// connected one is the most likely to still be open.
+	private SessionChannel Spawner()
+	{
+		return m_sessions.Values.MaxBy(channel => channel.ConnectOrder)
+			?? throw new ProtocolException($"No Copilot session on {Environment.MachineName} is connected to Satelite. Open any Copilot session there, then try again.");
+	}
+
+	// Asks the spawner session to run one of the Copilot app's tools, failing with a reason if it does not answer
+	// within ToolPatience. 'action' completes the sentence "Copilot on this machine did not ... in time".
+	private async Task<TResult> AskToolAsync<TRequest, TResult>(EControlKind kind, TRequest request, string action, CancellationToken cancel)
+	{
+		// Bound the wait separately from the caller's cancellation, so only the timeout is reported as one.
+		using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+		patience.CancelAfter(ToolPatience);
+		try
+		{
+			return await AskAsync<TRequest, TResult>(Spawner(), kind, request, patience.Token).ConfigureAwait(false);
+		}
+		catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
+		{
+			throw new ProtocolException($"Copilot on {Environment.MachineName} did not {action} in time. Check that its Copilot sessions are responsive, then try again.");
+		}
+	}
+
+	// Sends a bridge-initiated request to a session and reads its result, turning a refusal into a ProtocolException.
+	private static async Task<TResult> AskAsync<TRequest, TResult>(SessionChannel channel, EControlKind kind, TRequest request, CancellationToken cancel)
+	{
+		var response = await channel.RequestAsync(kind, request, cancel).ConfigureAwait(false);
 		switch (response.Kind)
 		{
 			case EControlKind.Result:
 			{
-				_ = Control.Read<AcknowledgedResult>(response);
-				return;
+				return Control.Read<TResult>(response);
 			}
 			case EControlKind.Failure:
 			{
@@ -140,7 +219,7 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 			}
 			default:
 			{
-				throw new ProtocolException($"A connect request received an unexpected {response.Kind} response.");
+				throw new ProtocolException($"A {kind} request received an unexpected {response.Kind} response.");
 			}
 		}
 	}
@@ -149,7 +228,7 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 	// undelivered work stays in the store and its generation stays authoritative until something replaces it.
 	public async Task ServeAsync(LocalConnection connection, CancellationToken cancel)
 	{
-		var channel = new SessionChannel(connection);
+		var channel = new SessionChannel(connection, Interlocked.Increment(ref m_connect_count));
 
 		// A reconnecting generation replaces its own earlier channel. The old one is dropped rather than left
 		// to race for the same deliveries.
@@ -274,6 +353,8 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 				}
 				case EControlKind.Delivery:
 				case EControlKind.Connect:
+				case EControlKind.Repositories:
+				case EControlKind.Spawn:
 				{
 					throw new ProtocolException($"A session cannot send a {frame.Kind} frame; it is sent by the bridge.");
 				}

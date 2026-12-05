@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 // The control version this client speaks. It must equal Control.Version in CopilotSatelite.Core/Control.cs, not the
 // machine-to-machine Protocol.Version. A bridge on a different version refuses the frame rather than guessing at its
 // meaning, so a mismatch is reported instead of half-working.
-export const Version = 4;
+export const Version = 5;
 
 export function NewId()
 {
@@ -34,6 +34,8 @@ export class BridgeClient
 		this.m_pending = new Map();
 		this.m_on_delivery = null;
 		this.m_on_connect = null;
+		this.m_on_repositories = null;
+		this.m_on_spawn = null;
 		this.m_on_closed = null;
 		this.m_closed = false;
 
@@ -51,7 +53,8 @@ export class BridgeClient
 
 	// Connects and says which session this is: the token from a previous connection if there is one, otherwise
 	// the session's own identifiers. The pipe's ACL is what proves the connection comes from this account;
-	// naming a session grants nothing until the user offers that session to a machine.
+	// naming a session grants nothing until the user offers that session to a machine. The control version goes
+	// with it, because a bridge on another version refuses the connection rather than serving it half-understood.
 	static Connect(pipe_name, hello)
 	{
 		return new Promise((resolve, reject) =>
@@ -61,7 +64,7 @@ export class BridgeClient
 			socket.once("connect", () =>
 			{
 				socket.removeListener("error", reject);
-				socket.write(`${JSON.stringify(hello)}\n`);
+				socket.write(`${JSON.stringify({ ...hello, version: Version })}\n`);
 				resolve(new BridgeClient(socket));
 			});
 		});
@@ -77,6 +80,18 @@ export class BridgeClient
 	OnConnect(handler)
 	{
 		this.m_on_connect = handler;
+	}
+
+	// Lists the repositories configured in this machine's Copilot app, for a paired machine choosing where to start a session.
+	OnRepositories(handler)
+	{
+		this.m_on_repositories = handler;
+	}
+
+	// Creates a new Copilot session on this machine and resolves with its host session identifier.
+	OnSpawn(handler)
+	{
+		this.m_on_spawn = handler;
 	}
 
 	// The token to present on the next connection, or null if the bridge never issued one. A session without
@@ -152,7 +167,21 @@ export class BridgeClient
 			}
 			case "connect":
 			{
-				void this.Connect(frame);
+				void this.Answer(frame, this.m_on_connect, "connect to a shared session", async handler =>
+				{
+					await handler(frame.payload);
+					return { id: frame.payload.share_id };
+				});
+				return;
+			}
+			case "repositories":
+			{
+				void this.Answer(frame, this.m_on_repositories, "list repositories", async handler => ({ projects: await handler() }));
+				return;
+			}
+			case "spawn":
+			{
+				void this.Answer(frame, this.m_on_spawn, "start sessions", async handler => ({ host_session_id: await handler(frame.payload) }));
 				return;
 			}
 			case "result":
@@ -177,21 +206,18 @@ export class BridgeClient
 		}
 	}
 
-	// Reports whether this session accepted the tray's request after the handler has completed the real bind.
-	async Connect(frame)
+	// Answers a bridge-initiated request with the payload 'invoke' builds from 'handler', or with the reason it failed.
+	// 'ability' completes the sentence "This session cannot ..." for a session with no handler registered.
+	async Answer(frame, handler, ability, invoke)
 	{
 		try
 		{
-			if (!this.m_on_connect)
-				throw new Error("This session cannot accept a tray connection request.");
+			// Run the handler first so a failure is reported in place of a result.
+			if (!handler)
+				throw new Error(`This session cannot ${ability}.`);
 
-			await this.m_on_connect(frame.payload);
-			this.Write({
-				version: Version,
-				kind: "result",
-				correlation_id: frame.correlation_id,
-				payload: { id: frame.payload.share_id },
-			});
+			const payload = await invoke(handler);
+			this.Write({ version: Version, kind: "result", correlation_id: frame.correlation_id, payload });
 		}
 		catch (error)
 		{

@@ -53,6 +53,11 @@ read the traffic or pose as either PC. See [`docs/relay-hosting.md`](docs/relay-
    proxy** agent keeps local coding context out of forwarding requests. Your previous agent, model
    settings and session name are restored when control ends.
 
+Steps 4 and 5 can be replaced by one: tray menu **Start a session on {machine}…**, pick one of the
+Copilot repositories on that PC, and choose **Create**. Satelite starts a new session on that
+repository there, starts a new chat here, and gives the chat control of it. Each PC needs at least
+one Copilot session already open, which Satelite uses to create the new one.
+
 There is also a `copilot-satelite` Copilot skill in
 [psryland/copilot-skills](https://github.com/psryland/copilot-skills) that performs the install,
 firewall, start-up, and diagnostic steps for you and walks you through pairing.

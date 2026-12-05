@@ -20,6 +20,8 @@ public enum EControlKind
 	Welcome,
 	Delivery,
 	Connect,
+	Repositories,
+	Spawn,
 	Result,
 	Failure,
 }
@@ -45,6 +47,22 @@ public sealed record BindResult(Binding Binding);
 
 // Asks a connected local session to bind itself to an offer selected by the user in the tray.
 public sealed record ConnectNotice(string ShareId, string Label, string PeerName);
+
+// A repository or folder configured in the Copilot app on one machine. Id is the app's project identifier, which
+// is what a new session on that machine is created from. Repository is the GitHub owner/name, when there is one.
+public sealed record CopilotProject(string Id, string Name, string? Repository);
+
+// Asks a connected local session to list the repositories configured in its Copilot app.
+public sealed record RepositoriesRequest;
+public sealed record RepositoriesResult(IReadOnlyList<CopilotProject> Projects);
+
+// Asks a connected local session to create a new Copilot session. A ProjectId creates a session on that repository's
+// current checkout; no ProjectId creates a chat with no repository. The prompt starts the new session's runtime,
+// which is what loads its extensions and connects it to this bridge.
+public sealed record SpawnRequest(string? ProjectId, string Name, string Prompt);
+
+// The Copilot app's identifier for the created session. It is the HostSessionId the session reports when it connects.
+public sealed record SpawnResult(string HostSessionId);
 
 // A session submits the envelope it wants sent. The bridge assigns the sequence, because a session that chose
 // its own could overwrite a neighbour's place in the stream.
@@ -89,7 +107,7 @@ public static class Control
 	// The version of the local pipe between a session and its bridge. It is separate from Protocol.Version because the
 	// two sides ship separately: a change to the machine-to-machine protocol must not break sessions whose control
 	// frames have not changed. Bumped only for a control-frame change, together with Version in extension/bridge-client.mjs.
-	public const int Version = 4;
+	public const int Version = 5;
 
 	// A submit request can carry the same image payload as its resulting envelope, so the local and peer
 	// boundaries share one explicit maximum.

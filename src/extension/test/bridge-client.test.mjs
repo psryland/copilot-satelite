@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Duplex } from "node:stream";
 import { readFile } from "node:fs/promises";
-import { BridgeClient, BridgeRefusal, Version } from "../bridge-client.mjs";
+import { createServer } from "node:net";
+import { createInterface } from "node:readline";
+import { BridgeClient, BridgeRefusal, NewId, Version } from "../bridge-client.mjs";
 
 // A stand-in for the pipe. Writes are captured so a test can assert what actually crossed it, and lines can be
 // pushed back to simulate the bridge answering.
@@ -43,6 +45,30 @@ test("the client speaks the bridge's control version", async () =>
 	const client = new BridgeClient(socket);
 	void client.Request("status", {});
 	assert.equal(Sent(socket).version, Version);
+});
+
+// The bridge refuses a greeting on another version, so a session on an outdated extension is never chosen to serve a request it would ignore.
+test("the greeting carries the control version", async () =>
+{
+	// Listen on a real pipe, because the greeting is written by Connect itself.
+	const pipe_name = `satelite-test-${NewId()}`;
+	const greeting = new Promise(resolve =>
+	{
+		const server = createServer(socket =>
+		{
+			createInterface({ input: socket }).once("line", line =>
+			{
+				resolve(JSON.parse(line));
+				socket.destroy();
+				server.close();
+			});
+		});
+		server.listen(`\\\\.\\pipe\\${pipe_name}`);
+	});
+
+	const client = await BridgeClient.Connect(pipe_name, { token: "t" });
+	assert.deepEqual(await greeting, { token: "t", version: Version });
+	client.Dispose();
 });
 
 test("a request carries the caller's payload and its own correlation identifier", async () =>
@@ -222,4 +248,36 @@ test("a refused tray connect request returns its reason", async () =>
 	assert.equal(response.kind, "failure");
 	assert.equal(response.correlation_id, "c".repeat(32));
 	assert.deepEqual(response.payload, { reason: "already connected" });
+});
+
+test("repository and spawn requests are answered by their handlers", async () =>
+{
+	// Both handlers answer.
+	const socket = FakeSocket();
+	const client = new BridgeClient(socket);
+	const projects = [{ id: "p1", name: "Physics", repository: null }];
+	client.OnRepositories(async () => projects);
+	client.OnSpawn(async request => `host-${request.name}`);
+
+	socket.Answer({ version: 1, kind: "repositories", correlation_id: "r".repeat(32), payload: {} });
+	socket.Answer({ version: 1, kind: "spawn", correlation_id: "s".repeat(32), payload: { project_id: "p1", name: "Work", prompt: "Go" } });
+	await Settle();
+	await Settle();
+
+	assert.deepEqual(Sent(socket, 0), { version: Version, kind: "result", correlation_id: "r".repeat(32), payload: { projects } });
+	assert.deepEqual(Sent(socket, 1), { version: Version, kind: "result", correlation_id: "s".repeat(32), payload: { host_session_id: "host-Work" } });
+});
+
+test("a spawn request without a handler is refused", async () =>
+{
+	const socket = FakeSocket();
+	new BridgeClient(socket);
+
+	socket.Answer({ version: 1, kind: "spawn", correlation_id: "s".repeat(32), payload: { project_id: null, name: "Work", prompt: "Go" } });
+	await Settle();
+	await Settle();
+
+	const response = Sent(socket);
+	assert.equal(response.kind, "failure");
+	assert.deepEqual(response.payload, { reason: "This session cannot start sessions." });
 });

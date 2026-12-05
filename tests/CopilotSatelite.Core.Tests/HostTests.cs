@@ -137,9 +137,9 @@ public sealed class HostTests : IAsyncLifetime
 
 	// A connected session needs the host already serving it before it sends anything, so accepting and serving
 	// are started together and the caller only waits for the client side.
-	private async Task<FakeSession> JoinAsync(SessionRef session)
+	private async Task<FakeSession> JoinAsync(SessionRef session, string? host_session_id = null)
 	{
-		var token = m_registry.Issue(session);
+		var token = m_registry.Issue(session, host_session_id);
 		var listener = m_endpoint.CreateListener();
 		var accept = m_endpoint.AcceptAsync(listener, m_cancel.Token);
 
@@ -198,6 +198,104 @@ public sealed class HostTests : IAsyncLifetime
 			new AcknowledgedResult(offer.ShareId),
 			m_cancel.Token);
 		await connecting;
+	}
+
+	// Waits until the host is serving 'session', so a bridge-initiated request has a channel to go to.
+	private async Task ServedAsync(SessionRef session)
+	{
+		while (!m_host.Sessions.Any(connected => connected.Session == session))
+			await Task.Delay(10, m_cancel.Token);
+	}
+
+	[Fact]
+	public async Task The_bridge_reads_the_copilot_repositories_through_a_connected_session()
+	{
+		var session = Make.Session();
+		var project = new CopilotProject("p1", "copilot-satelite", "psryland/copilot-satelite");
+
+		using var client = await JoinAsync(session);
+		await ServedAsync(session);
+
+		var listing = m_host.RepositoriesAsync(m_cancel.Token);
+		var request = await client.ReadAsync(m_cancel.Token);
+		Assert.Equal(EControlKind.Repositories, request.Kind);
+
+		await client.SendAsync(EControlKind.Result, request.CorrelationId, new RepositoriesResult([project]), m_cancel.Token);
+		Assert.Equal([project], await listing);
+	}
+
+	[Fact]
+	public async Task A_spawn_returns_the_created_session_identifier_and_a_refusal_becomes_an_error()
+	{
+		var session = Make.Session();
+		var spawn = new SpawnRequest("p1", "Work", "Do the work");
+
+		using var client = await JoinAsync(session);
+		await ServedAsync(session);
+
+		// The session reports the created session's identifier.
+		var spawning = m_host.SpawnAsync(spawn, m_cancel.Token);
+		var request = await client.ReadAsync(m_cancel.Token);
+		Assert.Equal(EControlKind.Spawn, request.Kind);
+		Assert.Equal(spawn, Control.Read<SpawnRequest>(request));
+		await client.SendAsync(EControlKind.Result, request.CorrelationId, new SpawnResult("host-1"), m_cancel.Token);
+		Assert.Equal("host-1", await spawning);
+
+		// The session refuses, for example because Copilot denied the tool.
+		spawning = m_host.SpawnAsync(spawn, m_cancel.Token);
+		request = await client.ReadAsync(m_cancel.Token);
+		await client.SendAsync(EControlKind.Failure, request.CorrelationId, new FailureResult("denied"), m_cancel.Token);
+		var error = await Assert.ThrowsAsync<ProtocolException>(() => spawning);
+		Assert.Equal("denied", error.Message);
+	}
+
+	[Fact]
+	public async Task A_spawn_without_any_connected_session_is_refused()
+	{
+		await Assert.ThrowsAsync<ProtocolException>(() => m_host.SpawnAsync(new SpawnRequest(null, "Work", "Do the work"), m_cancel.Token));
+	}
+
+	// A session that never answers must not leave the caller waiting with no reason to show.
+	[Fact]
+	public async Task A_spawn_the_session_never_answers_fails_after_the_tool_patience()
+	{
+		m_host.Dispose();
+		m_host = new BridgeHost(m_store, m_grants, m_peer) { ToolPatience = TimeSpan.FromMilliseconds(200) };
+		var session = Make.Session();
+
+		using var client = await JoinAsync(session);
+		await ServedAsync(session);
+
+		var spawning = m_host.SpawnAsync(new SpawnRequest(null, "Work", "Do the work"), m_cancel.Token);
+		_ = await client.ReadAsync(m_cancel.Token);
+		var error = await Assert.ThrowsAsync<ProtocolException>(() => spawning);
+		Assert.Contains("in time", error.Message);
+	}
+
+	[Fact]
+	public async Task A_session_cannot_ask_the_bridge_to_spawn_sessions()
+	{
+		var session = Make.Session();
+
+		using var client = await JoinAsync(session);
+		var frame = await client.RequestAsync(EControlKind.Spawn, new SpawnRequest(null, "Work", "Do the work"), m_cancel.Token);
+
+		Assert.Equal(EControlKind.Failure, frame.Kind);
+	}
+
+	[Fact]
+	public async Task Waiting_for_a_session_returns_it_when_it_connects_and_times_out_otherwise()
+	{
+		var session = Make.Session();
+
+		// The wait starts before the session connects.
+		var waiting = m_host.WaitForSessionAsync("host-1", TimeSpan.FromSeconds(10), m_cancel.Token);
+		Assert.False(waiting.IsCompleted);
+		using var client = await JoinAsync(session, "host-1");
+		Assert.Equal(session, (await waiting).Session);
+
+		// No session with this identifier ever connects.
+		await Assert.ThrowsAsync<TimeoutException>(() => m_host.WaitForSessionAsync("host-2", TimeSpan.FromMilliseconds(100), m_cancel.Token));
 	}
 
 	[Fact]

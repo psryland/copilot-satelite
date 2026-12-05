@@ -7,6 +7,7 @@ namespace CopilotSatelite.Tray;
 internal sealed class TrayShell : IDisposable
 {
 	private readonly NotifyIcon m_icon;
+	private readonly CloseRequestWindow m_close_requests = new();
 	private readonly MachineStore m_store;
 	private readonly RelayStore m_relay_store;
 	private readonly MachineIdentity m_identity;
@@ -106,6 +107,7 @@ internal sealed class TrayShell : IDisposable
 		// The icon lingers in the notification area until the shell is told the process has gone.
 		m_icon.Visible = false;
 		m_icon.Dispose();
+		m_close_requests.Dispose();
 	}
 
 	// The bridge reports presence from whichever task noticed the change, so the update is moved to the thread
@@ -339,6 +341,22 @@ internal sealed class TrayShell : IDisposable
 		Rebuild();
 	}
 
+	// Starts a new session on one of a paired machine's repositories and a chat on this machine that controls it.
+	private void StartRemoteSession()
+	{
+		// The form reports progress and failures itself, so only success is announced here.
+		using var window = new LaunchForm(m_bridge.RemoteProjectsAsync, (peer, project, progress, cancel) => m_bridge.LaunchRemoteAsync(peer, project, progress, cancel));
+		window.ShowDialog();
+		if (window.Started is { } started)
+		{
+			m_icon.BalloonTipTitle = $"Session started on {started.peer.DisplayName}";
+			m_icon.BalloonTipText = $"A new Copilot chat on this PC now controls a session on {started.project.Name} on {started.peer.DisplayName}.";
+			m_icon.ShowBalloonTip(5000);
+		}
+
+		Rebuild();
+	}
+
 	// Withdraws another machine's permission to control a session. It is confirmed because the other machine may be part way through work
 	// that this stops, and the row it is reached from is a single click away.
 	private async void StopSharing(string share_id, string description)
@@ -487,6 +505,13 @@ internal sealed class TrayShell : IDisposable
 						else
 							ConnectSession();
 					};
+					menu.Items.Add(entry);
+					break;
+				}
+				case ETrayItemKind.StartRemoteSession:
+				{
+					var entry = new ToolStripMenuItem(item.Text) { Enabled = item.Enabled };
+					entry.Click += (_, _) => StartRemoteSession();
 					menu.Items.Add(entry);
 					break;
 				}
