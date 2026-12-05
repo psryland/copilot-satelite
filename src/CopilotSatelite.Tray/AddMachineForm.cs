@@ -56,7 +56,24 @@ internal sealed class AddMachineForm : Form
 		m_shown.BackColor = DialogVisuals.Information;
 		m_shown.ForeColor = DialogVisuals.BodyText;
 		m_shown.TextAlign = ContentAlignment.MiddleCenter;
-		m_shown.Margin = new Padding(0, 0, 0, 10);
+		m_shown.Margin = new Padding(0);
+
+		// A copy button beside the code, for when the other PC is reached by remote desktop and the code can be pasted.
+		var copy = new Button { Text = "Copy", Dock = DockStyle.Fill, Margin = new Padding(8, 0, 0, 0) };
+		copy.Click += async (_, _) =>
+		{
+			// Confirm the copy briefly on the button itself, so no extra message is needed.
+			Clipboard.SetText(m_code);
+			copy.Text = "Copied";
+			await Task.Delay(1500);
+			if (!copy.IsDisposed)
+				copy.Text = "Copy";
+		};
+		var code_row = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 0, 0, 10) };
+		code_row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+		code_row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88F));
+		code_row.Controls.Add(m_shown, 0, 0);
+		code_row.Controls.Add(copy, 1, 0);
 
 		m_typed.Dock = DockStyle.Fill;
 		m_typed.Font = new Font("Consolas", 14F, FontStyle.Regular, GraphicsUnit.Point);
@@ -74,7 +91,7 @@ internal sealed class AddMachineForm : Form
 		m_status.Margin = new Padding(0, 8, 0, 0);
 
 		content.Controls.Add(DialogVisuals.FieldLabel("Type this code on the other PC"), 0, 0);
-		content.Controls.Add(m_shown, 0, 1);
+		content.Controls.Add(code_row, 0, 1);
 		content.Controls.Add(DialogVisuals.FieldLabel("Or type the code shown on the other PC"), 0, 2);
 		content.Controls.Add(m_typed, 0, 3);
 		content.Controls.Add(DialogVisuals.FieldLabel("Other PC's name, if it is on this network"), 0, 4);
