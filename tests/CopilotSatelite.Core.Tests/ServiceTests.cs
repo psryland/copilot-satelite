@@ -74,10 +74,14 @@ public sealed class ServiceTests : IDisposable
 		return (desktop, laptop, desktop_pipe, laptop_pipe);
 	}
 
+	// Returns a session after its bridge registration, not merely after the client has written its greeting.
 	private async Task<FakeSession> JoinAsync(BridgeService service, string pipe_name, SessionRef session)
 	{
+		// The client's greeting write can finish before the bridge has added the session to its connected set.
 		var token = service.Register(session);
-		return await FakeSession.ConnectAsync(pipe_name, token.Secret, m_cancel.Token);
+		var client = await FakeSession.ConnectAsync(pipe_name, token.Secret, m_cancel.Token);
+		Assert.True(await Until(() => service.Sessions.Any(connected => connected.Session == session), TimeSpan.FromSeconds(10)), "The session never registered with its bridge.");
+		return client;
 	}
 
 	// Polls rather than waits on an event, because the thing being waited for is the product of several loops
@@ -108,6 +112,138 @@ public sealed class ServiceTests : IDisposable
 
 		Assert.True(await Until(() => Connected(desktop, "laptop"), TimeSpan.FromSeconds(30)), "The desktop never saw the laptop.");
 		Assert.True(await Until(() => Connected(laptop, "desktop"), TimeSpan.FromSeconds(30)), "The laptop never saw the desktop.");
+	}
+
+	// Removal confirmed by the app must withdraw the offer, fence both ends, and notify a connected controller.
+	[Fact]
+	public async Task Reconciliation_removes_a_missing_worker_and_notifies_its_controller()
+	{
+		// An offline worker represents a session whose extension has already disappeared.
+		var (desktop, laptop, desktop_pipe, laptop_pipe) = PairWithPipes();
+		Assert.True(await Until(() => Connected(desktop, "laptop") && Connected(laptop, "desktop"), TimeSpan.FromSeconds(30)));
+		var reader = Make.Session();
+		var worker = Make.Session();
+		var proxy = Make.Session();
+		using var app = await JoinAsync(desktop, desktop_pipe, reader);
+		using var controller = await JoinAsync(laptop, laptop_pipe, proxy);
+		var share = desktop.Grants.CreateShare(worker, "laptop", "Worker");
+		var binding = desktop.Grants.Bind(share.ShareId, proxy);
+		laptop.Grants.Adopt(binding, "desktop", "Worker");
+
+		// A complete inventory confirms that the worker is no longer an app session.
+		var checking = desktop.ReconcileSessionsAsync(m_cancel.Token);
+		var query = await app.ReadAsync(m_cancel.Token);
+		Assert.Equal(EControlKind.SessionInventory, query.Kind);
+		await app.SendAsync(EControlKind.Result, query.CorrelationId, new SessionInventoryResult([reader.SessionId]), m_cancel.Token);
+		await checking;
+		Assert.Empty(desktop.Store.LoadShares());
+		Assert.Equal(EBindingState.Revoked, desktop.Grants.Find(binding.BindingId)!.State);
+		Assert.Equal(EBindingState.Revoked, laptop.Grants.Find(binding.BindingId)!.State);
+
+		// The controller learns of the persisted peer revocation without submitting another prompt.
+		var notifying = laptop.ReconcileSessionsAsync(m_cancel.Token);
+		var notice = await controller.ReadAsync(m_cancel.Token);
+		Assert.Equal(EControlKind.BindingEnded, notice.Kind);
+		Assert.Equal(new BindingEndedNotice(binding.BindingId, "share_revoked"), Control.Read<BindingEndedNotice>(notice));
+		await controller.SendAsync(EControlKind.Failure, notice.CorrelationId, new FailureResult("The handler is still starting"), m_cancel.Token);
+		await Assert.ThrowsAsync<ProtocolException>(async () => await notifying);
+
+		// A failed acknowledgement must not consume the notice for this connection.
+		var retrying = laptop.ReconcileSessionsAsync(m_cancel.Token);
+		var retry = await controller.ReadAsync(m_cancel.Token);
+		Assert.Equal(new BindingEndedNotice(binding.BindingId, "share_revoked"), Control.Read<BindingEndedNotice>(retry));
+		await controller.SendAsync(EControlKind.Result, retry.CorrelationId, new AcknowledgedResult(binding.BindingId), m_cancel.Token);
+		await retrying;
+		await laptop.ReconcileSessionsAsync(m_cancel.Token);
+	}
+
+	// A missing local creator must be reported before any remote worker is created.
+	[Fact]
+	public async Task Remote_launch_requires_a_local_interactive_session_before_contacting_the_peer()
+	{
+		// Neither machine has a local runtime available to create sessions.
+		var (desktop, _) = Pair();
+		var error = await Assert.ThrowsAsync<ProtocolException>(() => desktop.LaunchRemoteAsync(AsPeer(m_laptop), new CopilotProject("project", "Repository", null), null, cancel: m_cancel.Token));
+		Assert.Contains("on this PC", error.Message);
+		Assert.Empty(desktop.Grants.Shares);
+	}
+
+	// A stopped runtime still listed by the app retains its authority, and newer offers are outside an older query.
+	[Fact]
+	public async Task Reconciliation_preserves_a_disconnected_worker_and_offers_created_during_the_query()
+	{
+		// Only the inventory reader has a running extension.
+		var (desktop, _, desktop_pipe, _) = PairWithPipes();
+		var reader = Make.Session();
+		var worker = Make.Session();
+		using var app = await JoinAsync(desktop, desktop_pipe, reader);
+		var share = desktop.Grants.CreateShare(worker, "laptop", "Stopped worker");
+		var binding = desktop.Grants.Bind(share.ShareId, Make.Session());
+
+		// A newer session must not be revoked by an inventory request that started before its offer existed.
+		var checking = desktop.ReconcileSessionsAsync(m_cancel.Token);
+		var query = await app.ReadAsync(m_cancel.Token);
+		var newer = desktop.Grants.CreateShare(Make.Session(), "laptop", "Newer worker");
+		await app.SendAsync(EControlKind.Result, query.CorrelationId, new SessionInventoryResult([reader.SessionId, worker.SessionId]), m_cancel.Token);
+		await checking;
+		Assert.Contains(desktop.Grants.Shares, candidate => candidate.ShareId == share.ShareId);
+		Assert.Contains(desktop.Grants.Shares, candidate => candidate.ShareId == newer.ShareId);
+		Assert.Equal(EBindingState.Active, desktop.Grants.Find(binding.BindingId)!.State);
+	}
+
+	// Failed and incomplete app responses are not evidence that a worker was removed.
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task Reconciliation_preserves_authority_when_the_inventory_cannot_be_verified(bool fail)
+	{
+		// Keep a standing offer while the app cannot provide a usable inventory.
+		var (desktop, _, desktop_pipe, _) = PairWithPipes();
+		var reader = Make.Session();
+		using var app = await JoinAsync(desktop, desktop_pipe, reader);
+		var share = desktop.Grants.CreateShare(Make.Session(), "laptop", "Worker");
+		var binding = desktop.Grants.Bind(share.ShareId, Make.Session());
+		var checking = desktop.ReconcileSessionsAsync(m_cancel.Token);
+		var query = await app.ReadAsync(m_cancel.Token);
+		if (fail)
+			await app.SendAsync(EControlKind.Failure, query.CorrelationId, new FailureResult("App unavailable"), m_cancel.Token);
+		else
+			await app.SendAsync(EControlKind.Result, query.CorrelationId, new SessionInventoryResult([]), m_cancel.Token);
+
+		await Assert.ThrowsAsync<ProtocolException>(async () => await checking);
+		Assert.Equal(share, Assert.Single(desktop.Grants.Shares));
+		Assert.Equal(EBindingState.Active, desktop.Grants.Find(binding.BindingId)!.State);
+	}
+
+	// With no interactive runtime, reconciliation waits rather than treating the app as empty.
+	[Fact]
+	public async Task Reconciliation_preserves_authority_when_no_app_session_is_running()
+	{
+		// No local connection exists from which the app inventory could be queried.
+		var (desktop, _) = Pair();
+		var share = desktop.Grants.CreateShare(Make.Session(), "laptop", "Worker");
+		await desktop.ReconcileSessionsAsync(m_cancel.Token);
+		Assert.Equal(share, Assert.Single(desktop.Grants.Shares));
+	}
+
+	// Removing the local controller must also end its authority on the worker's machine.
+	[Fact]
+	public async Task Reconciliation_revokes_a_missing_local_controller_on_both_machines()
+	{
+		// The controller is stopped, but another local session can query the app inventory.
+		var (desktop, laptop, _, laptop_pipe) = PairWithPipes();
+		Assert.True(await Until(() => Connected(desktop, "laptop") && Connected(laptop, "desktop"), TimeSpan.FromSeconds(30)));
+		var reader = Make.Session();
+		using var app = await JoinAsync(laptop, laptop_pipe, reader);
+		var share = desktop.Grants.CreateShare(Make.Session(), "laptop", "Worker");
+		var binding = desktop.Grants.Bind(share.ShareId, Make.Session());
+		laptop.Grants.Adopt(binding, "desktop", "Worker");
+		var checking = laptop.ReconcileSessionsAsync(m_cancel.Token);
+		var query = await app.ReadAsync(m_cancel.Token);
+		await app.SendAsync(EControlKind.Result, query.CorrelationId, new SessionInventoryResult([reader.SessionId]), m_cancel.Token);
+		await checking;
+		Assert.Equal(EBindingState.Revoked, laptop.Grants.Find(binding.BindingId)!.State);
+		Assert.Equal(EBindingState.Revoked, desktop.Grants.Find(binding.BindingId)!.State);
 	}
 
 	// Machines on different networks cannot dial each other, so they meet through the relay, and only because one

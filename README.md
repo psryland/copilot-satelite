@@ -58,7 +58,10 @@ machine…** with several paired PCs), pick the machine, one of its Copilot repo
 and choose **Create**. Satelite starts a new session on that
 repository there, starts a new chat here, and gives the chat control of it. Each PC needs at least
 one desktop-app Copilot session already open, which Satelite uses to create the new one. Background
-runs do not register with the tray or create sessions on its behalf. A PC can pair with and
+runs, including workflow monitors that the app lists as chats, do not register with the tray or
+create sessions on its behalf. Deleted or archived sessions lose their offers and bindings after
+a successful app-inventory check. Stopped sessions retain them; if no interactive session is
+running, the check waits until one starts. A PC can pair with and
 control sessions on several machines at once. To finish, choose the controlling session's row in
 the tray menu and then **End session**, which archives it on both PCs.
 

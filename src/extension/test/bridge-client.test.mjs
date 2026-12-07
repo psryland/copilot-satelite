@@ -277,6 +277,48 @@ test("repository, model, spawn and archive requests are answered by their handle
 	assert.deepEqual(archived, ["host-1"]);
 });
 
+test("session inventory requests return the app IDs or an explicit failure", async () =>
+{
+	// A failed app query must not be reported as an empty inventory.
+	const socket = FakeSocket();
+	const client = new BridgeClient(socket);
+	client.OnSessionInventory(async () => ["a".repeat(32)]);
+	socket.Answer({ version: Version, kind: "session_inventory", correlation_id: "a".repeat(32), payload: {} });
+	await Settle();
+	assert.deepEqual(Sent(socket).payload, { session_ids: ["a".repeat(32)] });
+
+	// Refuse the next query without modifying the previous inventory's meaning.
+	client.OnSessionInventory(async () =>
+	{
+		// Keep the app's failure reason intact across the local pipe.
+		throw new Error("App unavailable");
+	});
+	socket.Answer({ version: Version, kind: "session_inventory", correlation_id: "b".repeat(32), payload: {} });
+	await Settle();
+	assert.equal(Sent(socket, 1).kind, "failure");
+	assert.match(Sent(socket, 1).payload.reason, /App unavailable/);
+	client.Dispose();
+});
+
+test("a binding-ended notice names its binding without completing a pending request", async () =>
+{
+	// A delayed notice must remain scoped to the revoked binding, not whichever binding is current later.
+	const socket = FakeSocket();
+	const client = new BridgeClient(socket);
+	const notices = [];
+	client.OnBindingEnded(notice => notices.push(notice));
+	const pending = client.Request("status", {});
+	const request = Sent(socket);
+	const notice = { binding_id: "old-binding", reason: "share_revoked" };
+	socket.Answer({ version: Version, kind: "binding_ended", correlation_id: request.correlation_id, payload: notice });
+	socket.Answer({ version: Version, kind: "result", correlation_id: request.correlation_id, payload: { bindings: [] } });
+	assert.deepEqual(await pending, { bindings: [] });
+	await Settle();
+	assert.deepEqual(notices, [notice]);
+	assert.deepEqual(Sent(socket, 1).payload, { id: "old-binding" });
+	client.Dispose();
+});
+
 test("a spawn request without a handler is refused", async () =>
 {
 	const socket = FakeSocket();

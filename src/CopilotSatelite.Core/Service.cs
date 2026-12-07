@@ -146,6 +146,10 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 		ArgumentNullException.ThrowIfNull(peer);
 		ArgumentNullException.ThrowIfNull(project);
 
+		// Refuse before creating a remote worker if this machine has no interactive caller for its controller chat.
+		if (m_host.Sessions.Count == 0)
+			throw new ProtocolException("Open an interactive Copilot project session or ordinary chat on this PC before starting a remote session.");
+
 		// The worker session and its offer are created by the paired machine, which owns them.
 		progress?.Report(ELaunchStep.StartingRemote);
 		var offer = await m_router.LaunchAsync(peer.DeviceId, project.Id, model, cancel).ConfigureAwait(false);
@@ -283,6 +287,36 @@ public sealed class BridgeService : IDisposable, IRemoteLaunchHandler
 			await m_router.RevokeAsync(binding.BindingId, "share_revoked", cancel).ConfigureAwait(false);
 
 		SessionsChanged?.Invoke();
+	}
+
+	// Removes authority for sessions absent from a successful app inventory, never merely for disconnected runtimes.
+	public async Task ReconcileSessionsAsync(CancellationToken cancel = default)
+	{
+		// Peer revocations can arrive even when the local app inventory is unavailable.
+		await m_host.NotifyRevocationsAsync(cancel).ConfigureAwait(false);
+		var shares = m_grants.Shares.ToArray();
+		var owned = shares.Select(share => share.ShareId).ToHashSet(StringComparer.Ordinal);
+		var controllers = m_grants.Bindings.Where(record => record.State == EBindingState.Active && !owned.Contains(record.Binding.ShareId)).ToArray();
+		if ((shares.Length == 0 && controllers.Length == 0) || m_host.Sessions.Count == 0)
+			return;
+
+		// Capture candidates before asking the app so a session created during the query is not removed by an older snapshot.
+		var session_ids = await m_host.SessionIdsAsync(cancel).ConfigureAwait(false);
+		foreach (var share in shares)
+		{
+			// A stopped runtime still appears in the app inventory and retains its offer.
+			if (!session_ids.Contains(share.Worker.SessionId))
+				await UnshareAsync(share.ShareId, cancel).ConfigureAwait(false);
+		}
+		foreach (var record in controllers)
+		{
+			// Removing a local controller must also end the authority it held on the paired machine.
+			if (!session_ids.Contains(record.Binding.Proxy.SessionId))
+				await StopControllingAsync(record.Binding.BindingId, cancel).ConfigureAwait(false);
+		}
+
+		// Connected sessions promptly restore their own model and name after their binding ends.
+		await m_host.NotifyRevocationsAsync(cancel).ConfigureAwait(false);
 	}
 
 	// Ends this machine's control of a session on another machine. The peer is told so its session is free to be

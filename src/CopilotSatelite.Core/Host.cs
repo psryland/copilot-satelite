@@ -44,6 +44,9 @@ internal sealed class SessionChannel(LocalConnection connection, long connect_or
 	// correlates the eventual outcome.
 	public ConcurrentDictionary<string, byte> Outstanding { get; } = new();
 
+	// Revocation notices acknowledged on this connection. A reconnect gets its own notification set.
+	public ConcurrentDictionary<string, byte> NotifiedRevocations { get; } = new();
+
 	public async Task WriteAsync(ControlFrame frame, CancellationToken cancel)
 	{
 		await m_writing.WaitAsync(cancel).ConfigureAwait(false);
@@ -152,6 +155,49 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 		return result.Models;
 	}
 
+	// Reads a complete app inventory. A failed or partial answer cannot authorize removal of a session's grants.
+	public async Task<IReadOnlySet<string>> SessionIdsAsync(CancellationToken cancel)
+	{
+		// Validate the response at the pipe boundary, including the caller's presence in its own app inventory.
+		var channel = Spawner(null);
+		var result = await AskToolAsync<object, SessionInventoryResult>(channel, EControlKind.SessionInventory, new object(), "list its sessions", cancel).ConfigureAwait(false);
+		if (result.SessionIds is null || result.SessionIds.Any(id => !Ids.IsId(id)) || !result.SessionIds.Contains(channel.Session.SessionId))
+			throw new ProtocolException("Copilot did not return a complete, valid session inventory.");
+
+		return result.SessionIds.ToHashSet(StringComparer.Ordinal);
+	}
+
+	// Tells each connected participant when one of its bindings ends, including revocations received from a peer.
+	public async Task NotifyRevocationsAsync(CancellationToken cancel)
+	{
+		// Notices name the revoked binding so a delayed notification cannot detach a replacement binding.
+		var revoked = m_grants.Bindings.Where(record => record.State == EBindingState.Revoked).ToArray();
+		foreach (var channel in m_sessions.Values)
+		{
+			// A connection receives only revocations for its own session generation.
+			foreach (var record in revoked.Where(record => record.Binding.Proxy == channel.Session || record.Binding.Worker == channel.Session))
+			{
+				// Remember only an acknowledged notice; a session still wiring its handlers must be notified again.
+				if (!channel.NotifiedRevocations.TryAdd(record.Binding.BindingId, 0))
+					continue;
+
+				var acknowledged = false;
+				try
+				{
+					// Persisted grant state remains authoritative if the session cannot acknowledge the notice.
+					_ = await AskToolAsync<BindingEndedNotice, AcknowledgedResult>(channel, EControlKind.BindingEnded, new BindingEndedNotice(record.Binding.BindingId, record.Reason ?? "binding_revoked"), "acknowledge an ended binding", cancel).ConfigureAwait(false);
+					acknowledged = true;
+				}
+				finally
+				{
+					// Do not consume a notification when its handling was not confirmed.
+					if (!acknowledged)
+						channel.NotifiedRevocations.TryRemove(record.Binding.BindingId, out _);
+				}
+			}
+		}
+	}
+
 	// Returns the Copilot app identifier of a connected session, or null when that session is not connected or did not report one.
 	public string? HostSessionIdOf(SessionRef session)
 	{
@@ -211,12 +257,12 @@ public sealed class BridgeHost(Store store, GrantBook grants, IPeerChannel peer)
 		}
 	}
 
-	// The session that runs Copilot app tools for the bridge. Any connected session can, and the most recently
+	// The interactive session that runs Copilot app tools for the bridge. The most recently
 	// connected one is the most likely to still be open. 'excluding' names a session that must not be chosen.
 	private SessionChannel Spawner(string? excluding)
 	{
 		return m_sessions.Values.Where(channel => excluding is null || channel.HostSessionId != excluding).MaxBy(channel => channel.ConnectOrder)
-			?? throw new ProtocolException($"No other Copilot session on {Environment.MachineName} is connected to Satelite. Open any Copilot session there, then try again.");
+			?? throw new ProtocolException($"No other interactive Copilot session on {Environment.MachineName} is connected to Satelite. Open a project session or ordinary chat there, then try again.");
 	}
 
 	// Asks 'channel' to run one of the Copilot app's tools, failing with a reason if it does not answer within

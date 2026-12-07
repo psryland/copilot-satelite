@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 // The control version this client speaks. It must equal Control.Version in CopilotSatelite.Core/Control.cs, not the
 // machine-to-machine Protocol.Version. A bridge on a different version refuses the frame rather than guessing at its
 // meaning, so a mismatch is reported instead of half-working.
-export const Version = 7;
+export const Version = 8;
 
 export function NewId()
 {
@@ -38,6 +38,8 @@ export class BridgeClient
 		this.m_on_spawn = null;
 		this.m_on_models = null;
 		this.m_on_archive = null;
+		this.m_on_inventory = null;
+		this.m_on_binding_ended = null;
 		this.m_on_closed = null;
 		this.m_closed = false;
 
@@ -106,6 +108,20 @@ export class BridgeClient
 	OnArchive(handler)
 	{
 		this.m_on_archive = handler;
+	}
+
+	// Lists all sessions known to the app, independently of runtime connections.
+	OnSessionInventory(handler)
+	{
+		// The app query is owned by the session that can run its native tools.
+		this.m_on_inventory = handler;
+	}
+
+	// Receives a persisted revocation for one binding held by this session.
+	OnBindingEnded(handler)
+	{
+		// The consumer matches the binding ID before restoring its local selections.
+		this.m_on_binding_ended = handler;
 	}
 
 	// The token to present on the next connection, or null if the bridge never issued one. A session without
@@ -209,6 +225,23 @@ export class BridgeClient
 				{
 					await handler(frame.payload.host_session_id);
 					return { id: frame.payload.host_session_id };
+				});
+				return;
+			}
+			case "session_inventory":
+			{
+				// A failed inventory query returns a failure, not an empty inventory.
+				void this.Answer(frame, this.m_on_inventory, "list sessions", async handler => ({ session_ids: await handler() }));
+				return;
+			}
+			case "binding_ended":
+			{
+				// An acknowledgement prevents a notice arriving before handler registration from being lost.
+				void this.Answer(frame, this.m_on_binding_ended, "handle an ended binding", async handler =>
+				{
+					// The callback matches the binding before restoring local selections.
+					await handler(frame.payload);
+					return { id: frame.payload.binding_id };
 				});
 				return;
 			}

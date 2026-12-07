@@ -137,7 +137,7 @@ Pairing again with a machine that was paired by an earlier version is required a
 ## Letting another machine control a session
 
 A Copilot desktop-app session connects to the application by itself, as soon as it starts, provided
-the application was already running. Headless background runs do not connect to the tray and cannot
+the application was already running. Headless background runs and workflow chats do not connect to the tray and cannot
 be chosen to create new sessions. There is nothing to register: any desktop-app session started since
 the application did can be controlled once you allow it. If the tray shows **No Copilot sessions
 connected**, click it for help: start a new Copilot session, or reopen an existing one, while the
@@ -181,6 +181,12 @@ before taking control are restored when it fails or ends. A local tray restart p
 and proxy mode while the extension keeps attempting to reconnect in the background. Restarting
 Copilot also preserves it: the session reconnects as itself, returns to control mode, and still
 restores the selections from before control when it ends.
+
+The tray checks the app's session inventory while there are standing offers or bindings. Deleting
+or archiving a controlled session withdraws its offer and ends its binding; the connected controller
+restores its local selections. Stopping a session runtime, losing a connection, or restarting the
+app does not withdraw authority. If no interactive session is available to query the app, the
+check waits until one starts; failed or incomplete queries never count as an empty inventory.
 
 This provider mode is experimental. Ordinary prompts may include image blobs totalling at most
 10 MiB of decoded image data; the MIME type and display name are preserved when the worker

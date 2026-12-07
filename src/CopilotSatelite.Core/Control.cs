@@ -25,6 +25,8 @@ public enum EControlKind
 	Models,
 	Spawn,
 	Archive,
+	SessionInventory,
+	BindingEnded,
 	Result,
 	Failure,
 }
@@ -81,6 +83,12 @@ public sealed record SpawnResult(string HostSessionId);
 
 // Asks a connected local session to archive another Copilot session, named by its Copilot app identifier.
 public sealed record ArchiveRequest(string HostSessionId);
+
+// A complete app inventory, independent of which session runtimes are connected to the bridge.
+public sealed record SessionInventoryResult(IReadOnlyList<string> SessionIds);
+
+// Withdraws exactly one binding from a connected session, without affecting a later replacement binding.
+public sealed record BindingEndedNotice(string BindingId, string Reason);
 
 // A session submits the envelope it wants sent. The bridge assigns the sequence, because a session that chose
 // its own could overwrite a neighbour's place in the stream.
@@ -142,7 +150,7 @@ public static class Control
 	// The version of the local pipe between a session and its bridge. It is separate from Protocol.Version because the
 	// two sides ship separately: a change to the machine-to-machine protocol must not break sessions whose control
 	// frames have not changed. Bumped only for a control-frame change, together with Version in extension/bridge-client.mjs.
-	public const int Version = 7;
+	public const int Version = 8;
 
 	// A submit request can carry the same image payload as its resulting envelope, so the local and peer
 	// boundaries share one explicit maximum.

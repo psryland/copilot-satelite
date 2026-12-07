@@ -52,8 +52,7 @@ internal sealed class TrayShell : IDisposable
 		// machine that dropped a minute ago would be worse than none.
 		m_icon.ContextMenuStrip.Opening += (_, _) => Rebuild();
 
-		// Remote offers have no local push channel, so a modest UI-thread poll keeps the tray current without
-		// involving any Copilot session until the user chooses one.
+		// Remote offers and app session lifecycle are refreshed together. Standing grants require a local app inventory query.
 		m_offer_timer = new System.Windows.Forms.Timer { Interval = 3000 };
 		m_offer_timer.Tick += async (_, _) =>
 		{
@@ -241,6 +240,18 @@ internal sealed class TrayShell : IDisposable
 			// Every connected machine is asked; a machine that is not connected has nothing to offer.
 			var offers = await m_bridge.OffersAsync(m_running.Token);
 			m_offers = [.. offers.Offers];
+
+			// The app inventory distinguishes removed sessions from stopped runtimes. A query failure must not hide remote offers.
+			try
+			{
+				// This shares the poll's re-entry guard so an unresponsive app cannot accumulate inventory requests.
+				await m_bridge.ReconcileSessionsAsync(m_running.Token);
+			}
+			catch (Exception error) when (error is ProtocolException or IOException)
+			{
+				// Report failures without treating unavailable metadata as proof that a session was removed.
+				System.Diagnostics.Trace.TraceWarning($"Could not reconcile Copilot session lifecycle: {error}");
+			}
 
 			// Announce only offers not seen before, naming the machine when they all come from one.
 			var new_offers = m_offers.Where(offer => m_seen_offers.Add(offer.ShareId)).ToArray();

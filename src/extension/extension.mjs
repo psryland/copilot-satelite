@@ -2,7 +2,7 @@ import { joinSession } from "@github/copilot-sdk/extension";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { Identify } from "./identity.mjs";
-import { ArchiveSession, ListModels, ListRepositories, SpawnSession, StartDesktopSession } from "./launch.mjs";
+import { ArchiveSession, ListModels, ListRepositories, ListSessionIds, SpawnSession, StartDesktopSession } from "./launch.mjs";
 import { BridgeLink } from "./link.mjs";
 import { ChooseMachine } from "./peer-status.mjs";
 import { SessionRuntime } from "./runtime.mjs";
@@ -304,6 +304,18 @@ link.OnAttach(async client =>
 	client.OnModels(() => ListModels(session, RemoteProviderName));
 	client.OnSpawn(request => SpawnSession(session, request));
 	client.OnArchive(id => ArchiveSession(session, id));
+	client.OnSessionInventory(() => ListSessionIds(session));
+	client.OnBindingEnded(notice => runtime.Schedule(async () =>
+	{
+		// A late notice for an earlier binding cannot end a replacement conversation.
+		if (runtime.BindingId !== notice.binding_id)
+			return;
+
+		// The bridge already fences work. Keep the binding identifiable until restoration succeeds so a failure is retryable.
+		await control_mode.Restore();
+		runtime.Detach();
+		await session.log(`Satelite: binding ended (${notice.reason}). This session is no longer connected to its counterpart.`);
+	}));
 
 	if (runtime === undefined)
 	{

@@ -1,5 +1,6 @@
 // Lists repositories and creates sessions through the Copilot app's own tools, which a session can run directly
 // without a model turn. The tools reply with text written for a model, so the parsing here is deliberately tolerant.
+import { Identify } from "./identity.mjs";
 
 // The text of a tool result, which the host may return as a plain string or as a result object.
 export function ResultText(result)
@@ -24,7 +25,8 @@ function ParseList(text, name)
 		throw new Error(`The Copilot app did not return a ${name} list.`);
 
 	const data = JSON.parse(text.slice(start));
-	const items = Array.isArray(data) ? data : Object.values(data).find(Array.isArray);
+	const arrays = Array.isArray(data) ? [data] : Object.values(data).filter(Array.isArray);
+	const items = arrays.length === 1 ? arrays[0] : null;
 	if (!items)
 		throw new Error(`The Copilot app did not return a ${name} list.`);
 
@@ -78,10 +80,10 @@ async function Execute(session, name, args)
 	return ResultText(await session.rpc.tools.execute({ name, arguments: args }));
 }
 
-// Starts Satelite only for sessions listed in the desktop app, not headless background runs.
+// Starts Satelite only for interactive desktop sessions, not workflow or headless background runs.
 export async function StartDesktopSession(session, start)
 {
-	// Background runs also load extensions, but cannot create the desktop chats used as controllers.
+	// An unlisted runtime is not a desktop session, even when another desktop session is open.
 	const items = ParseList(await Execute(session, "list_sessions_and_chats", {}), "desktop session");
 	const listed = items.some(item => item?.id === session.sessionId && (item.type === "session" || item.type === "chat"));
 	if (!listed)
@@ -90,6 +92,38 @@ export async function StartDesktopSession(session, start)
 		return;
 	}
 
+	// The app also lists workflow runs as chats. Its session details distinguish them from interactive chats.
+	const details = JSON.parse(await Execute(session, "get_session", { project_session_id: session.sessionId }));
+	if (details?.id !== session.sessionId || typeof details.session_type !== "string")
+		throw new Error("The Copilot app did not identify this session's type.");
+
+	switch (details.session_type)
+	{
+		case "branch":
+		case "worktree":
+		case "folder":
+		case "general_chat":
+		{
+			// These are the app's interactive project sessions and ordinary chats.
+			break;
+		}
+		case "workflow":
+		{
+			// Workflow chats cannot create the interactive local chats used as controllers.
+			await session.log("Satelite is inactive: this is a workflow run, not an interactive Copilot session.");
+			return;
+		}
+		default:
+		{
+			// My Copilot is identified by the app's explicit flag rather than its display name.
+			if (details.is_my_copilot !== true)
+				throw new Error(`Satelite does not support this Copilot session type: ${details.session_type}.`);
+
+			break;
+		}
+	}
+
+	// Register the provider and bridge only after the app has classified the caller.
 	await start();
 }
 
@@ -97,6 +131,17 @@ export async function StartDesktopSession(session, start)
 export async function ListRepositories(session)
 {
 	return ParseRepositories(await Execute(session, "list_repositories", {}));
+}
+
+// Returns the protocol session IDs of the app's complete inventory, including sessions whose runtimes are stopped.
+export async function ListSessionIds(session)
+{
+	// A malformed or ambiguous listing is not evidence that a session has been removed.
+	const items = ParseList(await Execute(session, "list_sessions_and_chats", {}), "desktop session");
+	if (items.some(item => typeof item?.id !== "string" || item.id.length === 0))
+		throw new Error("The Copilot app returned a desktop session without an identifier.");
+
+	return items.map(item => Identify(item.id));
 }
 
 // Creates a session for the bridge's request and returns its host session identifier.

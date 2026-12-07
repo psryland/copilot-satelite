@@ -1,25 +1,52 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CreateSessionArguments, ParseRepositories, ParseSessionId, ResultText, SelectableModels, StartDesktopSession } from "../launch.mjs";
+import { CreateSessionArguments, ListSessionIds, ParseRepositories, ParseSessionId, ResultText, SelectableModels, StartDesktopSession } from "../launch.mjs";
+import { Identify } from "../identity.mjs";
 
-test("desktop project sessions and chats can start Satelite", async () =>
+test("interactive desktop project sessions and general chats can start Satelite", async () =>
 {
-	// Both desktop session kinds can create the local chat used to control a remote session.
-	for (const type of ["session", "chat"])
+	// The app's detailed session type, not its broad list category, identifies an interactive caller.
+	for (const session_type of ["branch", "worktree", "folder", "general_chat"])
 	{
+		// Exercise the same app calls used during extension startup.
 		let started = 0;
 		const session = {
 			sessionId: "desktop-id",
 			rpc: { tools: { execute: async request =>
 			{
-				assert.deepEqual(request, { name: "list_sessions_and_chats", arguments: {} });
-				return `Found 1 item(s):\n${JSON.stringify([{ type, id: "desktop-id" }])}`;
+				// Project sessions and ordinary chats share a listing with non-interactive workflows.
+				if (request.name === "list_sessions_and_chats")
+					return `Found 1 item(s):\n${JSON.stringify([{ type: session_type === "general_chat" ? "chat" : "session", id: "desktop-id" }])}`;
+
+				assert.deepEqual(request, { name: "get_session", arguments: { project_session_id: "desktop-id" } });
+				return JSON.stringify({ id: "desktop-id", session_type });
 			} } },
 			log: async () => assert.fail("A desktop session must not be reported inactive."),
 		};
 		await StartDesktopSession(session, async () => { ++started; });
 		assert.equal(started, 1);
 	}
+});
+
+test("a workflow listed as a chat cannot register with the tray or become its session creator", async () =>
+{
+	// Workflow monitor chats are listed in the app but cannot create controller chats.
+	const messages = [];
+	const session = {
+		sessionId: "workflow-id",
+		rpc: { tools: { execute: async request =>
+		{
+			// Preserve the misleading broad category from the live failure.
+			if (request.name === "list_sessions_and_chats")
+				return JSON.stringify([{ type: "chat", id: "workflow-id" }]);
+
+			assert.deepEqual(request, { name: "get_session", arguments: { project_session_id: "workflow-id" } });
+			return JSON.stringify({ id: "workflow-id", session_type: "workflow", is_my_copilot: false });
+		} } },
+		log: async message => messages.push(message),
+	};
+	await StartDesktopSession(session, async () => assert.fail("A workflow must not start the model provider or bridge."));
+	assert.match(messages[0], /Satelite is inactive.*workflow run/);
 });
 
 test("a headless run cannot register with the tray or become its session creator", async () =>
@@ -55,6 +82,25 @@ test("an unavailable desktop session list fails before Satelite starts", async (
 	}
 });
 
+test("failed or unidentified session details cannot permit Satelite registration", async () =>
+{
+	// A failed metadata query must not restore the old assumption that every listed chat is interactive.
+	for (const result of [
+		{ resultType: "failure", textResultForLlm: "The Copilot app is unavailable." },
+		JSON.stringify({ id: "other-id", session_type: "general_chat" }),
+		JSON.stringify({ id: "desktop-id" }),
+		JSON.stringify({ id: "desktop-id", session_type: "unknown" }),
+	])
+	{
+		// Return a valid listing before the unusable detailed response.
+		const session = {
+			sessionId: "desktop-id",
+			rpc: { tools: { execute: async request => request.name === "list_sessions_and_chats" ? JSON.stringify([{ id: "desktop-id", type: "chat" }]) : result } },
+			log: async () => assert.fail("A metadata failure must be reported."),
+		};
+		await assert.rejects(StartDesktopSession(session, async () => assert.fail("An unverified caller must not register.")), /unavailable|did not identify|does not support/);
+	}
+});
 test("selectable models keep the list's order and drop disabled and forwarding models", () =>
 {
 	const list = [
@@ -65,6 +111,27 @@ test("selectable models keep the list's order and drop disabled and forwarding m
 		{ name: "no id" },
 	];
 	assert.deepEqual(SelectableModels(list, "satelite"), [{ id: "m1", name: "Model One" }, { id: "m3", name: "m3" }]);
+});
+
+test("the app session inventory includes stopped runtimes and rejects incomplete listings", async () =>
+{
+	// Presence in the app, not an active bridge connection, determines whether a session still exists.
+	const items = [{ id: "reader", type: "session" }, { id: "stopped-worker", type: "chat" }];
+	const session = { rpc: { tools: { execute: async () => `Found 2 item(s):\n${JSON.stringify(items)}` } } };
+	assert.deepEqual(await ListSessionIds(session), items.map(item => Identify(item.id)));
+
+	// An ambiguous wrapper, missing identity, malformed response, or tool failure cannot revoke grants.
+	for (const result of [
+		JSON.stringify({ sessions: [items[0]], chats: [items[1]] }),
+		JSON.stringify([{ id: "reader" }, { type: "chat" }]),
+		"App unavailable.",
+		{ resultType: "failure", textResultForLlm: "App unavailable." },
+	])
+	{
+		// Preserve the failure instead of returning a success-shaped empty inventory.
+		session.rpc.tools.execute = async () => result;
+		await assert.rejects(ListSessionIds(session), /did not return|without an identifier|unavailable/);
+	}
 });
 
 test("a tool result's text is read from either shape, and a failed tool throws its reason", () =>
