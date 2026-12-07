@@ -136,9 +136,10 @@ Pairing again with a machine that was paired by an earlier version is required a
 
 ## Letting another machine control a session
 
-A Copilot session connects to the application by itself, as soon as it starts, provided the
-application was already running. There is nothing to register: any session started since the
-application did can be controlled once you allow it. If the tray shows **No Copilot sessions
+A Copilot desktop-app session connects to the application by itself, as soon as it starts, provided
+the application was already running. Headless background runs do not connect to the tray and cannot
+be chosen to create new sessions. There is nothing to register: any desktop-app session started since
+the application did can be controlled once you allow it. If the tray shows **No Copilot sessions
 connected**, click it for help: start a new Copilot session, or reopen an existing one, while the
 application is running.
 

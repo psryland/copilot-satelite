@@ -15,22 +15,27 @@ export function ResultText(result)
 	return typeof text === "string" ? text : JSON.stringify(text);
 }
 
-// The repositories in the text of a 'list_repositories' result. The text starts with a sentence for the model,
-// followed by JSON that is either the list or an object holding it.
-export function ParseRepositories(text)
+// Reads a model-facing list result, either a JSON array or an object holding that array.
+function ParseList(text, name)
 {
 	// Read the JSON from the first bracket on, since the sentence before it is not part of the data.
 	const start = text.search(/[[{]/);
 	if (start < 0)
-		throw new Error("The Copilot app did not return a repository list.");
+		throw new Error(`The Copilot app did not return a ${name} list.`);
 
 	const data = JSON.parse(text.slice(start));
 	const items = Array.isArray(data) ? data : Object.values(data).find(Array.isArray);
 	if (!items)
-		throw new Error("The Copilot app did not return a repository list.");
+		throw new Error(`The Copilot app did not return a ${name} list.`);
 
+	return items;
+}
+
+// The repositories in the text of a 'list_repositories' result.
+export function ParseRepositories(text)
+{
 	// Only what a person needs to choose, and what a session is created from, crosses to the other machine.
-	return items
+	return ParseList(text, "repository")
 		.filter(item => typeof item?.id === "string" && item.id.length !== 0)
 		.map(item => ({ id: item.id, name: item.name ?? item.id, repository: item.github_repo ?? null }));
 }
@@ -71,6 +76,21 @@ async function Execute(session, name, args)
 {
 	// The tool runs with the session's permissions, exactly as if the session's model had called it.
 	return ResultText(await session.rpc.tools.execute({ name, arguments: args }));
+}
+
+// Starts Satelite only for sessions listed in the desktop app, not headless background runs.
+export async function StartDesktopSession(session, start)
+{
+	// Background runs also load extensions, but cannot create the desktop chats used as controllers.
+	const items = ParseList(await Execute(session, "list_sessions_and_chats", {}), "desktop session");
+	const listed = items.some(item => item?.id === session.sessionId && (item.type === "session" || item.type === "chat"));
+	if (!listed)
+	{
+		await session.log("Satelite is inactive: this is a background run, not a session listed in the Copilot desktop app.");
+		return;
+	}
+
+	await start();
 }
 
 // The repositories configured in the Copilot app on this machine.

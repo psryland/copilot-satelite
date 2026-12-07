@@ -57,7 +57,8 @@ Steps 4 and 5 can be replaced by one: tray menu **Start a session on {machine}â€
 machineâ€¦** with several paired PCs), pick the machine, one of its Copilot repositories and a model,
 and choose **Create**. Satelite starts a new session on that
 repository there, starts a new chat here, and gives the chat control of it. Each PC needs at least
-one Copilot session already open, which Satelite uses to create the new one. A PC can pair with and
+one desktop-app Copilot session already open, which Satelite uses to create the new one. Background
+runs do not register with the tray or create sessions on its behalf. A PC can pair with and
 control sessions on several machines at once. To finish, choose the controlling session's row in
 the tray menu and then **End session**, which archives it on both PCs.
 
@@ -69,7 +70,7 @@ Full instructions, upgrade notes, and troubleshooting: [`docs/installing.md`](do
 
 ## Session tools
 
-The extension adds these tools to every Copilot session on a machine running the tray:
+The extension adds these tools to Copilot desktop-app sessions on a machine running the tray:
 
 | Tool | Purpose |
 | --- | --- |

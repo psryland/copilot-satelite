@@ -2,7 +2,7 @@ import { joinSession } from "@github/copilot-sdk/extension";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { Identify } from "./identity.mjs";
-import { ArchiveSession, ListModels, ListRepositories, SpawnSession } from "./launch.mjs";
+import { ArchiveSession, ListModels, ListRepositories, SpawnSession, StartDesktopSession } from "./launch.mjs";
 import { BridgeLink } from "./link.mjs";
 import { ChooseMachine } from "./peer-status.mjs";
 import { SessionRuntime } from "./runtime.mjs";
@@ -45,7 +45,6 @@ const remote_provider = new RemoteModelProvider(async remote_request =>
 			await control_mode.Restore();
 	}
 });
-await remote_provider.Start();
 
 // Makes this session control one live offer, after either its user or the tray has selected it. The offer names the machine it is on.
 async function ConnectToOffer(offer, confirm)
@@ -239,8 +238,6 @@ session = await joinSession({
 	agents: { definitions: [RemoteProxyAgent] },
 });
 
-// Extension connections may not supply models as session options, so the remote model is added to the joined session's registry instead.
-await RegisterRemoteModel();
 host_session_id = session.sessionId;
 identity.session.session_id = Identify(host_session_id);
 identity.session.instance_id = identity.session.session_id;
@@ -331,7 +328,15 @@ link.OnGone(error => void runtime.Schedule(async () =>
 		{ level: "error" });
 }));
 
-await link.Start();
+await StartDesktopSession(session, async () =>
+{
+	// Only desktop sessions serve the forwarding model and register with the tray as possible session creators.
+	await remote_provider.Start();
+
+	// Extension connections may not supply models as session options, so the remote model is added to the joined session's registry instead.
+	await RegisterRemoteModel();
+	await link.Start();
+});
 
 process.once("SIGTERM", () =>
 {

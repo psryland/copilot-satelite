@@ -1,6 +1,59 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CreateSessionArguments, ParseRepositories, ParseSessionId, ResultText, SelectableModels } from "../launch.mjs";
+import { CreateSessionArguments, ParseRepositories, ParseSessionId, ResultText, SelectableModels, StartDesktopSession } from "../launch.mjs";
+
+test("desktop project sessions and chats can start Satelite", async () =>
+{
+	// Both desktop session kinds can create the local chat used to control a remote session.
+	for (const type of ["session", "chat"])
+	{
+		let started = 0;
+		const session = {
+			sessionId: "desktop-id",
+			rpc: { tools: { execute: async request =>
+			{
+				assert.deepEqual(request, { name: "list_sessions_and_chats", arguments: {} });
+				return `Found 1 item(s):\n${JSON.stringify([{ type, id: "desktop-id" }])}`;
+			} } },
+			log: async () => assert.fail("A desktop session must not be reported inactive."),
+		};
+		await StartDesktopSession(session, async () => { ++started; });
+		assert.equal(started, 1);
+	}
+});
+
+test("a headless run cannot register with the tray or become its session creator", async () =>
+{
+	// Another desktop session being listed does not make this background run eligible.
+	const messages = [];
+	const session = {
+		sessionId: "background-id",
+		rpc: { tools: { execute: async () => JSON.stringify([
+			{ type: "session", id: "other-id" },
+			{ type: "background", id: "background-id" },
+		]) } },
+		log: async message => messages.push(message),
+	};
+	await StartDesktopSession(session, async () => assert.fail("A headless run must not start the model provider or bridge."));
+	assert.match(messages[0], /Satelite is inactive.*background run/);
+});
+
+test("an unavailable desktop session list fails before Satelite starts", async () =>
+{
+	// A failed or malformed app response must not be treated as permission to register.
+	for (const result of [
+		{ resultType: "failure", textResultForLlm: "The Copilot app is unavailable." },
+		{ resultType: "success", textResultForLlm: "No session list returned." },
+	])
+	{
+		const session = {
+			sessionId: "desktop-id",
+			rpc: { tools: { execute: async () => result } },
+			log: async () => assert.fail("An app failure must be reported, not classified as a background run."),
+		};
+		await assert.rejects(StartDesktopSession(session, async () => assert.fail("An unverified session must not register.")), /unavailable|did not return a desktop session list/);
+	}
+});
 
 test("selectable models keep the list's order and drop disabled and forwarding models", () =>
 {
